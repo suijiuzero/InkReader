@@ -1078,9 +1078,7 @@ class BookRepository(context: Context) {
         if (order.size == all.size) reorderChapters(bookId, order.map { it.id })
     }
 
-    /**
-     * 按章节标题里的章号把整本重排一遍（章节管理里的「自动排序」）。
-     */
+    /** Conservative ordering for automatic import. */
     suspend fun autoSortChapters(bookId: Long): Int = bookWrite(bookId) {
         val all = db.chaptersOf(bookId)
         if (all.size <= 1) return@bookWrite all.size
@@ -1095,6 +1093,36 @@ class BookRepository(context: Context) {
             reorderChapters(bookId, sorted.map { it.id })
         }
         sorted.size
+    }
+
+    enum class ChapterSortResult { SORTED, ALREADY_SORTED, NOT_ENOUGH_NUMBERS, AMBIGUOUS_NUMBERING }
+
+    /** User-requested sorting preserves volume runs and slots without a recognized number. */
+    suspend fun sortChaptersByTitle(bookId: Long): ChapterSortResult = bookWrite(bookId) {
+        val chapters = db.chaptersOf(bookId)
+        val order = chapters.map { it.id }.toMutableList()
+        val numbers = chapters.map { ChapterSplitter.chapterOrderFromTitle(it.title) }
+        var sortable = false
+        var start = 0
+        while (start < chapters.size) {
+            val volume = chapters[start].volume
+            var end = start + 1
+            while (end < chapters.size && chapters[end].volume == volume) end++
+            val slots = (start until end).filter { numbers[it] != null }
+            if (slots.size >= 2) {
+                if (volume.isBlank() && ChapterSplitter.hasChapterNumberReset(
+                        numbers.subList(start, end), inferFromUnrepeatedLowNumber = false
+                    )) return@bookWrite ChapterSortResult.AMBIGUOUS_NUMBERING
+                sortable = true
+                val ranked = slots.sortedBy { numbers[it] }
+                slots.forEachIndexed { index, slot -> order[slot] = chapters[ranked[index]].id }
+            }
+            start = end
+        }
+        if (!sortable) return@bookWrite ChapterSortResult.NOT_ENOUGH_NUMBERS
+        if (chapters.indices.all { chapters[it].id == order[it] }) return@bookWrite ChapterSortResult.ALREADY_SORTED
+        reorderChaptersLocked(bookId, order, null)
+        ChapterSortResult.SORTED
     }
 
     // ==================== 补救层：合并章节 / 拆分章节（批注无损迁移） / 整书重新分章 ====================
@@ -1502,8 +1530,13 @@ class BookRepository(context: Context) {
 
     suspend fun groups(): List<BookGroup> = withContext(Dispatchers.IO) { db.groups() }
 
-    suspend fun createGroup(name: String): Long = withContext(Dispatchers.IO) {
-        db.insertGroup(name.trim().ifBlank { appContext.getString(R.string.repo_untitled_group) })
+    suspend fun createGroup(name: String, bookIds: List<Long> = emptyList()): Long = withContext(Dispatchers.IO) {
+        db.inTransaction {
+            val id = db.insertGroup(name.trim().ifBlank { appContext.getString(R.string.repo_untitled_group) })
+            check(id > 0) { appContext.getString(R.string.action_unknown_error) }
+            db.setBooksGroup(bookIds, id)
+            id
+        }
     }
 
     suspend fun renameGroup(id: Long, name: String) = withContext(Dispatchers.IO) {

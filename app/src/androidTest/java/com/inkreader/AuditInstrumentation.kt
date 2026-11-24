@@ -150,8 +150,10 @@ class AuditInstrumentation : Instrumentation() {
                 finish(if (report.getInt("failed") == 0) -1 else 0, results)
                 return
             }
-            if (auditArguments?.getString("navigation") == "true" || auditArguments?.getString("autoTurn") == "true") {
-                passed += NavigationChecks.run(this, isolated, autoTurnOnly = auditArguments?.getString("autoTurn") == "true")
+            val autoTurnOnly = auditArguments?.getString("autoTurn") == "true"
+            val libraryActionsOnly = auditArguments?.getString("libraryActions") == "true"
+            if (auditArguments?.getString("navigation") == "true" || autoTurnOnly || libraryActionsOnly) {
+                passed += NavigationChecks.run(this, isolated, autoTurnOnly, libraryActionsOnly)
                 results.putString("stream", "PASS ${passed.size} navigation checks\n" + passed.joinToString("\n"))
                 finish(-1, results)
                 return

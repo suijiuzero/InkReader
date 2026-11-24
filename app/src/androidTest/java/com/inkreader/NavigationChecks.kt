@@ -14,15 +14,24 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
+import com.inkreader.data.model.Mark
 import com.inkreader.data.model.ShelfSort
 import com.inkreader.data.model.ShelfView
+import com.inkreader.data.repo.BookRepository.ChapterSortResult
+import com.inkreader.ui.bookdetail.BookDetailScreen
+import com.inkreader.ui.theme.InkTheme
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicReference
 
 /** Real navigation in a disposable library; never changes the installed user's books. */
 object NavigationChecks {
-    fun run(runner: Instrumentation, context: Context, autoTurnOnly: Boolean = false): List<String> {
+    fun run(
+        runner: Instrumentation,
+        context: Context,
+        autoTurnOnly: Boolean = false,
+        libraryActionsOnly: Boolean = false
+    ): List<String> {
         val passed = arrayListOf<String>()
         val activityRef = AtomicReference<MainActivity>()
         val callbacks = object : Application.ActivityLifecycleCallbacks {
@@ -99,6 +108,102 @@ object NavigationChecks {
         }
         try {
             if (autoTurnOnly) return ReaderUiChecks.run(runner, activity, container, autoTurnOnly = true)
+            if (libraryActionsOnly) {
+                val repo = container.repo
+                val source = "Fixture source group"
+                val destination = "Fixture new group"
+                val firstTitle = "Fixture book A"
+                val secondTitle = "Fixture book B"
+                val retainedTitle = "Fixture book C"
+                val (first, second, retained) = runBlocking {
+                    val sourceId = repo.createGroup(source)
+                    val ids = listOf(firstTitle, secondTitle, retainedTitle).map { repo.createManualBook(it, "") }
+                    repo.moveBooksToGroup(ids, sourceId)
+                    ids
+                }
+                runner.runOnMainSync {
+                    container.library.applySort(ShelfSort.TITLE)
+                    container.library.applyView(ShelfView.LIST)
+                    activity.setContent { InkRoot(container) }
+                }
+                click(source)
+                click(firstTitle, long = true)
+                click(secondTitle)
+                val move = context.getString(R.string.group_move_other)
+                val newGroup = context.getString(R.string.shelf_new_group)
+                click(move)
+                click(newGroup)
+                click(context.getString(R.string.action_cancel))
+                check(runBlocking { repo.groups().single().name == source })
+                click(move)
+                click(newGroup)
+                await("Group name could not be entered") {
+                    visible().firstOrNull { it.isEditable }?.performAction(
+                        AccessibilityNodeInfo.ACTION_SET_TEXT,
+                        Bundle().apply {
+                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, destination)
+                        }
+                    ) == true
+                }
+                click(context.getString(R.string.action_create))
+                await("Source group still shows moved books") {
+                    find(retainedTitle) != null && find(firstTitle) == null && find(secondTitle) == null
+                }
+                runBlocking {
+                    val groups = repo.groups()
+                    val newId = groups.single { it.name == destination }.id
+                    check(repo.book(first)?.groupId == newId && repo.book(second)?.groupId == newId)
+                    check(repo.book(retained)?.groupId == groups.single { it.name == source }.id)
+                }
+                passed += "group selection creates a new group and moves only the selected books; cancel keeps selection"
+
+                suspend fun seedChapters(bookId: Long, titles: List<String>): List<Long> {
+                    val firstChapter = repo.chapters(bookId).single().id
+                    repo.renameChapter(firstChapter, titles.first())
+                    return listOf(firstChapter) + titles.drop(1).map { repo.addEmptyChapter(bookId, it) }
+                }
+                val numerals = listOf("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一")
+                fun title(number: Int) = "第${numerals[number - 1]}章 测试"
+                val initial = listOf(11, 2, 4, 10, 6, 8, 5, 3, 9, 7, 1)
+                val chapterIds = runBlocking {
+                    seedChapters(first, initial.map(::title)).also {
+                        repo.saveChapterText(repo.chapters(first).first(), "Synthetic chapter text.")
+                        repo.addMark(Mark(bookId = first, chapterIndex = 0, startOffset = 1, endOffset = 3))
+                        repo.updateProgress(first, 0, 4, 0.2f)
+                    }
+                }
+                runner.runOnMainSync { activity.setContent {
+                    InkTheme { BookDetailScreen(container, first, {}, { _, _ -> }, { _, _ -> }) }
+                } }
+                await("Unsorted first chapter is missing") { find(title(11)) != null }
+                click(context.getString(R.string.action_more))
+                click(context.getString(R.string.detail_auto_sort_chapters))
+                click(context.getString(R.string.detail_start_sort))
+                await("First chapter did not move into view") { find(title(1)) != null }
+                runBlocking {
+                    val expectedOrder = initial.zip(chapterIds).sortedBy { it.first }.map { it.second }
+                    check(repo.chapters(first).map { it.id } == expectedOrder)
+                    check(repo.book(first)?.let { it.lastChapterIndex == 10 && it.lastCharOffset == 4 } == true)
+                    check(repo.marks(first).single().let { it.chapterIndex == 10 && it.startOffset == 1 && it.endOffset == 3 })
+                    check(repo.sortChaptersByTitle(first) == ChapterSortResult.ALREADY_SORTED)
+                }
+                passed += "chapter management sorts scrambled Chinese headings and preserves marks and reading position"
+
+                runBlocking {
+                    val gap = seedChapters(second, listOf(title(10), "旁白", title(3), title(5)))
+                    check(repo.sortChaptersByTitle(second) == ChapterSortResult.SORTED)
+                    check(repo.chapters(second).map { it.id } == listOf(gap[2], gap[1], gap[3], gap[0]))
+                    val resets = seedChapters(retained, listOf(10, 1, 10, 1).map(::title))
+                    check(repo.sortChaptersByTitle(retained) == ChapterSortResult.AMBIGUOUS_NUMBERING)
+                    check(repo.chapters(retained).map { it.id } == resets)
+                    resets.take(2).forEach { repo.setVolumeOfChapter(it, "Volume B") }
+                    resets.drop(2).forEach { repo.setVolumeOfChapter(it, "Volume A") }
+                    check(repo.sortChaptersByTitle(retained) == ChapterSortResult.SORTED)
+                    check(repo.chapters(retained).map { it.id } == listOf(resets[1], resets[0], resets[3], resets[2]))
+                }
+                passed += "chapter sorting handles missing numbers, keeps unrecognized slots, and respects volume resets"
+                return passed
+            }
             runner.runOnMainSync { container.diagnostics.changeEnabled(true) }
             runBlocking {
                 val group = container.repo.createGroup("A navigation group")

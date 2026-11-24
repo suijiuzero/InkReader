@@ -1690,17 +1690,17 @@ object ChapterSplitter {
      * 后面某一章的章号**比此前最大值小**，并且满足下面任一条 ——
      *  · 这个号此前已经出现过（`[1..20, 1, 2…]`）；
      *  · 它回到了很小的号（≤3）而此前已经数到两位数（`[100..120, 1..20]`）。
-     * 两条都是「章号不是全局唯一」的硬证据。
+     * 第二条只是导入时使用的保守推断。用户主动排序时，仅用重复章号判断未标卷的重计。
      *
      * 刻意**不**把所有回退都当重计：`[1, 3, 2, 4]` 这种短暂乱序只是顺序错了，
      * 按号重排正好能修正它，不该被这条守护挡掉。
      */
-    fun hasChapterNumberReset(orders: List<Int?>): Boolean {
+    fun hasChapterNumberReset(orders: List<Int?>, inferFromUnrepeatedLowNumber: Boolean = true): Boolean {
         val seen = HashSet<Int>()
         var max = Int.MIN_VALUE
         for (o in orders) {
             if (o == null || o < 0 || o >= ORDER_BACK_MATTER) continue
-            if (o < max && (o in seen || (o <= 3 && max >= 10))) return true
+            if (o < max && (o in seen || (inferFromUnrepeatedLowNumber && o <= 3 && max >= 10))) return true
             seen += o
             if (o > max) max = o
         }

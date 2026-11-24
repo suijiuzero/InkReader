@@ -101,6 +101,7 @@ import com.inkreader.ui.component.SectionLabel
 import com.inkreader.ui.component.dangerColor
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
+import com.inkreader.data.repo.BookRepository.ChapterSortResult
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -1512,11 +1513,29 @@ fun BookDetailScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 InkTextButton(stringResource(R.string.action_cancel), color = LocalInkPalette.current.textSecondary) { showAutoSort = false }
                 InkTextButton(stringResource(R.string.detail_start_sort)) {
+                    if (busy) return@InkTextButton
                     showAutoSort = false
+                    busy = true
                     scope.launch {
-                        val n = container.repo.autoSortChapters(bookId)
-                        reload()
-                        Toast.makeText(ctx, ctx.resources.getQuantityString(R.plurals.detail_sorted_chapters, n, n), Toast.LENGTH_SHORT).show()
+                        try {
+                            val message = when (container.repo.sortChaptersByTitle(bookId)) {
+                                ChapterSortResult.SORTED -> {
+                                    chapters = container.repo.chapters(bookId)
+                                    book = container.repo.book(bookId)
+                                    val count = chapters.size
+                                    ctx.resources.getQuantityString(R.plurals.detail_sorted_chapters, count, count)
+                                }
+                                ChapterSortResult.ALREADY_SORTED ->
+                                    ctx.getString(R.string.detail_sort_already_ordered)
+                                ChapterSortResult.NOT_ENOUGH_NUMBERS ->
+                                    ctx.getString(R.string.detail_sort_not_enough_numbers)
+                                ChapterSortResult.AMBIGUOUS_NUMBERING ->
+                                    ctx.getString(R.string.detail_sort_ambiguous_numbering)
+                            }
+                            Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+                        } finally {
+                            busy = false
+                        }
                     }
                 }
             }

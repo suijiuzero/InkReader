@@ -77,7 +77,10 @@
     <string name="detail_chapter_title_hint">例：第 2 章</string>
     <string name="detail_untitled_chapter">新しい章</string>
 
-    <string name="detail_auto_sort_desc">章タイトルの「第N章」に従って並べ替えます（全 %1$d 章）。\n\n・「序 / 序章 / 前書き / はじめに」は第 1 章の前に配置；\n・「あとがき / エピローグ / 番外 / 終章」は最後に配置；\n・章番号を解析できないものは中央より後ろに配置（現在の相対順序は維持）；\n・章内のタグやメモは章と一緒に移動します。</string>
+    <string name="detail_auto_sort_desc">タイトルの章番号順に並べ替えます（全 %1$d 章）。欠番があっても並べ替えられます。\n\n並べ替えは巻ごとに行い、認識できないタイトルは元の位置に残します。メモと読書位置は章に紐づいたままです。</string>
+    <string name="detail_sort_already_ordered">章はすでに番号順です</string>
+    <string name="detail_sort_not_enough_numbers">認識できる章番号が少ないため、並べ替えられません</string>
+    <string name="detail_sort_ambiguous_numbering">章番号が振り直されている可能性があります。巻を設定するか、手動で並べ替えてください。</string>
     <string name="detail_start_sort">並べ替えを開始</string>
     <plurals name="detail_sorted_chapters">
         <item quantity="other">章番号で %1$d 章を並べ替えました</item>

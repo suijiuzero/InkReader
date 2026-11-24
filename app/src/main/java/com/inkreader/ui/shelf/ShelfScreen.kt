@@ -605,8 +605,7 @@ fun ShelfScreen(
             creatingFor = emptyList()
             selected.clear()
             scope.launch {
-                val gid = container.repo.createGroup(name)
-                container.repo.moveBooksToGroup(ids, gid)
+                container.repo.createGroup(name, ids)
                 lib.refresh()
                 Toast.makeText(ctx, ctx.getString(R.string.shelf_group_created, name), Toast.LENGTH_SHORT).show()
             }

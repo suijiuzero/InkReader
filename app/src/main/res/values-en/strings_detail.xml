@@ -79,7 +79,10 @@
     <string name="detail_chapter_title_hint">e.g. Chapter 2</string>
     <string name="detail_untitled_chapter">New chapter</string>
 
-    <string name="detail_auto_sort_desc">Reorders chapters by the chapter number in their titles (%1$d chapters).\n\n· \'Preface / Prologue / Foreword\' go before the first chapter;\n· \'Afterword / Epilogue / Extra / Finale\' go last;\n· Chapters without a readable number go near the end of the middle, keeping their current order;\n· Tags and notes move along with their chapters.</string>
+    <string name="detail_auto_sort_desc">Sorts by the numbers in chapter titles (%1$d chapters), even when numbers are missing.\n\nEach volume is sorted separately. Unrecognized titles stay in place. Notes and reading position follow their chapters.</string>
+    <string name="detail_sort_already_ordered">Chapters are already in numerical order</string>
+    <string name="detail_sort_not_enough_numbers">Too few recognizable chapter numbers to sort</string>
+    <string name="detail_sort_ambiguous_numbering">Chapter numbering may restart. Assign volumes or reorder the chapters manually.</string>
     <string name="detail_start_sort">Sort</string>
     <plurals name="detail_sorted_chapters">
         <item quantity="one">Reordered %1$d chapter by number</item>

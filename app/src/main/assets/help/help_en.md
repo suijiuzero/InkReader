@@ -104,6 +104,10 @@ Only the current sentence and the next prefetched sentence are sent to the paire
 
 Shelf groups and title/author search are supported. Each book belongs to at most one group. Chapter management supports adding, editing, moving, merging, splitting, deleting, sorting, re-splitting and appending files; review the target and preview before confirming.
 
+Inside a group, touch and hold a book to start selecting. Tap “Move to Another Group,” then “New group.” Enter a name and tap “Create” to move the selected books into the new group.
+
+In chapter management, choose “Auto-sort chapters” from the top-right menu to sort by chapter numbers in titles. Gaps in numbering are fine. Each volume sorts separately, unrecognized titles stay in place, and annotations and reading position follow their chapters.
+
 The editor autosaves after about 1.2 seconds of inactivity and waits for a save before returning. Forcibly killing the process immediately after typing can lose the latest unsaved input.
 
 Full-text search jumps to matching text. Large-book parsing, page counting and search take time. Whole-book or chapter export produces UTF-8 BOM + CRLF TXT without private annotations. A share copy may remain available if writing to Downloads fails.

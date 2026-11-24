@@ -70,6 +70,7 @@ import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.component.dangerColor
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -100,6 +101,8 @@ fun GroupScreen(
     var showRename by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
     var showMovePicker by remember { mutableStateOf(false) }
+    var showCreateMoveGroup by remember { mutableStateOf(false) }
+    var creatingMoveGroup by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var confirmDeleteBooks by remember { mutableStateOf(false) }
 
@@ -320,7 +323,10 @@ fun GroupScreen(
             groups = lib.groups.filter { it.id != groupId },
             count = selected.size,
             onDismiss = { showMovePicker = false },
-            onCreateNew = { showMovePicker = false }
+            onCreateNew = {
+                showMovePicker = false
+                showCreateMoveGroup = true
+            }
         ) { target ->
             val ids = selected.toList()
             showMovePicker = false
@@ -330,6 +336,35 @@ fun GroupScreen(
                 container.repo.moveBooksToGroup(ids, target)
                 lib.refresh()
                 Toast.makeText(ctx, ctx.getString(R.string.group_toast_moved), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    if (showCreateMoveGroup) {
+        GroupNameDialog(
+            title = stringResource(R.string.shelf_new_group),
+            initial = "",
+            confirmText = stringResource(R.string.action_create),
+            onDismiss = { if (!creatingMoveGroup) showCreateMoveGroup = false }
+        ) { name ->
+            if (creatingMoveGroup) return@GroupNameDialog
+            val ids = selected.toList()
+            creatingMoveGroup = true
+            scope.launch {
+                try {
+                    container.repo.createGroup(name, ids)
+                    showCreateMoveGroup = false
+                    editing = false
+                    selected.clear()
+                    lib.refresh()
+                    Toast.makeText(ctx, ctx.getString(R.string.group_toast_moved), Toast.LENGTH_SHORT).show()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    Toast.makeText(ctx, ctx.getString(R.string.action_unknown_error), Toast.LENGTH_SHORT).show()
+                } finally {
+                    creatingMoveGroup = false
+                }
             }
         }
     }

@@ -77,7 +77,10 @@
     <string name="detail_chapter_title_hint">例如：第二章</string>
     <string name="detail_untitled_chapter">新章节</string>
 
-    <string name="detail_auto_sort_desc">按章节标题里的「第N章」重新排列本章顺序，共 %1$d 章。\n\n· 「序 / 楔子 / 引子 / 前言」排在第一章前；\n· 「后记 / 尾声 / 番外 / 终章」排在最后；\n· 解析不出章号的排在中间靠后（保持它们现在的相对顺序）；\n· 章节里的标签、笔记会跟着章节一起移动。</string>
+    <string name="detail_auto_sort_desc">按标题中的章号排序（共 %1$d 章），缺号也能排。\n\n已有分卷在各卷内排序，无法识别的标题保持原位置。批注和阅读位置会跟随章节。</string>
+    <string name="detail_sort_already_ordered">章节已经按章号排列</string>
+    <string name="detail_sort_not_enough_numbers">能识别的章节编号太少，无法排序</string>
+    <string name="detail_sort_ambiguous_numbering">未分卷的章节疑似重新编号，请先标记分卷或手动调整顺序</string>
     <string name="detail_start_sort">开始排序</string>
     <plurals name="detail_sorted_chapters">
         <item quantity="other">已按章号重排 %1$d 章</item>
