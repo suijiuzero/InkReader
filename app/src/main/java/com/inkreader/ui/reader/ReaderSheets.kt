@@ -295,7 +295,7 @@ fun TocDrawer(
     // 构建「卷 → 章」二级分组：当至少存在一章带有明确卷名时启用二级折叠目录
     val volumeBuckets = remember(session.chapters, defaultVolLabel) {
         val rawHasVolumes = session.chapters.any {
-            it.volume.isNotBlank() || ChapterSplitter.extractVolumeTitle(it.title) != null
+            it.volume.isNotBlank() || ChapterSplitter.extractVolumeTitle(it.title, it.sourceName) != null
         }
         if (!rawHasVolumes) {
             emptyList()
@@ -304,7 +304,7 @@ fun TocDrawer(
             var curVol = ""
             var curList = ArrayList<Pair<Int, Chapter>>()
             for ((idx, ch) in session.chapters.withIndex()) {
-                val detected = ch.volume.ifBlank { ChapterSplitter.extractVolumeTitle(ch.title).orEmpty() }
+                val detected = ch.volume.ifBlank { ChapterSplitter.extractVolumeTitle(ch.title, ch.sourceName).orEmpty() }
                 if (detected.isNotBlank() && detected != curVol) {
                     if (curList.isNotEmpty()) {
                         out += VolumeBucket(curVol.ifBlank { defaultVolLabel }, curList)
@@ -491,8 +491,6 @@ fun TocDrawer(
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.sp,
                                         color = if (hasCurrent) p.accent else p.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
                                     Spacer(Modifier.width(8.dp))
@@ -629,8 +627,6 @@ private fun TocChapterRow(
             fontSize = 13.5.sp,
             lineHeight = 19.sp,
             color = if (current) p.accent else p.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         if (current) {

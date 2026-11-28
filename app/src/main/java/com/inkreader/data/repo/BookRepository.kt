@@ -487,7 +487,7 @@ class BookRepository(context: Context) {
                     val fileName = files.newFileName()
                     staged += fileName
                     writeChapter(fileName, body)
-                    val vol = ChapterSplitter.detectVolumeFromChapter(u.title, body.text, u.volume)
+                    val vol = ChapterSplitter.detectVolumeFromChapter(u.title, body.text, u.volume, name)
                     val newId = db.insertChapter(
                         Chapter(
                             bookId = bookId,
@@ -707,7 +707,8 @@ class BookRepository(context: Context) {
                 p.copy(
                     title = ChapterSplitter.cleanChapterTitle(p.title),
                     content = ChapterSplitter.cleanBodyWatermarks(p.content),
-                    volume = ChapterSplitter.detectVolumeFromChapter(p.title, p.content, p.volume)
+                    volume = ChapterSplitter.detectVolumeFromChapter(p.title, p.content, p.volume,
+                        if (sourceType == SourceType.EPUB) "source.epub" else "")
                 )
             }
         } else {
@@ -868,7 +869,7 @@ class BookRepository(context: Context) {
             staged += fileName
             writeChapter(fileName, body)
             val chTitle = p.title.ifBlank { appContext.getString(R.string.label_chapter_n, i + 1) }
-            val vol = ChapterSplitter.detectVolumeFromChapter(chTitle, body.text, p.volume)
+            val vol = ChapterSplitter.detectVolumeFromChapter(chTitle, body.text, p.volume, name)
             val newId = db.insertChapter(
                 Chapter(
                     bookId = bookId,
@@ -1007,7 +1008,7 @@ class BookRepository(context: Context) {
                 val fileName = files.newFileName()
                 staged += fileName
                 writeChapter(fileName, body)
-                val vol = ChapterSplitter.detectVolumeFromChapter(u.title, body.text, u.volume)
+                val vol = ChapterSplitter.detectVolumeFromChapter(u.title, body.text, u.volume, name)
                 val newId = db.insertChapter(
                     Chapter(
                         bookId = bookId, indexInBook = index++,
@@ -1540,7 +1541,12 @@ class BookRepository(context: Context) {
         db.setBooksGroup(ids, groupId)
     }
 
-    suspend fun chapters(bookId: Long): List<Chapter> = withContext(Dispatchers.IO) { db.chaptersOf(bookId) }
+    suspend fun chapters(bookId: Long): List<Chapter> = withContext(Dispatchers.IO) {
+        db.chaptersOf(bookId).map { chapter ->
+            val volume = ChapterSplitter.storedVolumeForChapter(chapter.title, chapter.volume, chapter.sourceName)
+            if (volume == chapter.volume) chapter else chapter.copy(volume = volume)
+        }
+    }
 
     suspend fun chaptersByIds(bookId: Long, ids: List<Long>): List<Chapter> = withContext(Dispatchers.IO) {
         val all = db.chaptersOf(bookId)

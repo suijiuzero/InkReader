@@ -1763,8 +1763,7 @@ private fun ChapterCard(
                 fontSize = 14.5.sp,
                 lineHeight = 20.sp,
                 color = if (isCurrent) p.accent else p.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                softWrap = true
             )
             Spacer(Modifier.height(2.dp))
             Text(

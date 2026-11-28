@@ -84,10 +84,12 @@ class AuditInstrumentation : Instrumentation() {
                         val options = SplitOptions()
                         val preview = repo.previewImport(listOf(uri), ImportMode.SEPARATE, options, ImportOrder.AUTO)
                         check(preview.estimatedChapters == chapterCount)
+                        check(preview.volumeCount == 0) { "Flat EPUB chapters became volumes in preview" }
                         val result = repo.importResumable(listOf(uri), ImportMode.SEPARATE, null, options, ImportOrder.AUTO) { _, _ -> }
                         check(result.failed.isEmpty() && result.bookIds.size == 1) { "EPUB import failed" }
                         val chapters = repo.chapters(result.bookIds.single())
                         check(chapters.size == chapterCount)
+                        check(chapters.all { it.volume.isBlank() }) { "Flat EPUB acts became parent volumes" }
                         val titleDigest = com.inkreader.parse.DocumentImages.hash(chapters.joinToString("\n") { it.title }.toByteArray())
                         check(titleDigest == expectedTitles) { "EPUB title order differs from spine" }
                         val references = chapters.flatMap { chapter ->
@@ -106,7 +108,15 @@ class AuditInstrumentation : Instrumentation() {
                         val assets = references.toSet().map(repo.files::imageFile)
                         check(assets.all { it.isFile } && assets.sumOf { it.length() } > 96L * 1024 * 1024)
                         check(isolated.cacheDir.listFiles().orEmpty().none { it.name.startsWith("epub-import-") })
-                        "PASS EPUB preview, $chapterCount chapter titles, $imageCount image references, and archive cleanup"
+                        val legacy = chapters.filter {
+                            com.inkreader.parse.ChapterSplitter.extractVolumeTitle(it.title) != null
+                        }
+                        check(legacy.isNotEmpty())
+                        legacy.forEach { repo.setVolumeOfChapter(it.id, it.title) }
+                        val upgraded = repo.chapters(result.bookIds.single())
+                        check(upgraded == chapters) { "Existing EPUB act volumes were not normalized" }
+                        check(repo.db.chaptersOf(result.bookIds.single()).count { it.volume.isNotBlank() } == legacy.size)
+                        "PASS EPUB preview, $chapterCount chapter titles, $imageCount image references, flat act hierarchy, legacy compatibility, and archive cleanup"
                     } finally {
                         repo.db.close()
                     }

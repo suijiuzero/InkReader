@@ -28,6 +28,26 @@ class ChapterSplitterTest {
     ) = ChapterSplitter.split(ChapterSplitter.normalize(raw), "正文", options)
 
     @Test
+    fun epubActsDoNotBecomeVolumesFromTheirTitleAlone() {
+        for (title in listOf("第一幕：启程", "第1.5幕：后日谈", "第十一折 重逢")) {
+            assertNull(ChapterSplitter.extractVolumeTitle(title, "story.epub"))
+            assertEquals("", ChapterSplitter.detectVolumeFromChapter(title, longBody, sourceName = "story.epub"))
+            assertEquals("", ChapterSplitter.detectVolumeFromChapter("正文", "$title\n\n$longBody", sourceName = "story.epub"))
+        }
+        assertEquals("第一卷 启程", ChapterSplitter.extractVolumeTitle("第一卷 启程", "story.epub"))
+        assertEquals("第一幕 启程", ChapterSplitter.extractVolumeTitle("第一幕 启程", "play.txt"))
+        assertEquals("舞台篇", ChapterSplitter.detectVolumeFromChapter("第一幕 启程", longBody, "舞台篇", "story.epub"))
+    }
+
+    @Test
+    fun existingEpubSelfActVolumesAreDisplayedAsChapters() {
+        assertEquals("", ChapterSplitter.storedVolumeForChapter("第一幕 启程", "第一幕 启程", "story.epub"))
+        assertEquals("第一卷", ChapterSplitter.storedVolumeForChapter("第一幕 启程", "第一卷", "story.epub"))
+        assertEquals("第一幕 启程", ChapterSplitter.storedVolumeForChapter("第二章 归途", "第一幕 启程", "story.epub"))
+        assertEquals("第一幕 启程", ChapterSplitter.storedVolumeForChapter("第一幕 启程", "第一幕 启程", "play.txt"))
+    }
+
+    @Test
     fun dottedNumbersRetainTheirParentsAndAllowGaps() {
         val titles = listOf("1", "1.1", "1.2", "１．５", "1.10 归途", "2")
         val raw = titles.withIndex().joinToString("\n\n") { (index, title) -> "$title\n\n$body $index" }

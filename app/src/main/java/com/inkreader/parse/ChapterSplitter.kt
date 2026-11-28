@@ -316,24 +316,33 @@ object ChapterSplitter {
         !upperTitle.matches(line) && strong.none { it.matches(line) }
 
     /** 判断一行是否为「第X卷 / 第X部 / Volume X」上级分卷标题，是则返回规范化卷名 */
-    fun extractVolumeTitle(line: String): String? {
+    fun extractVolumeTitle(line: String, sourceName: String = ""): String? {
         val raw = line.trim()
         if (raw.isEmpty()) return null
         if (!mayBeHeading(raw)) return null
         val t = headingText(raw)
+        // EPUB spine files are chapters. An act label alone does not establish a parent volume.
+        if (sourceName.endsWith(".epub", true) && actTitle.containsMatchIn(t)) return null
         if (t.isEmpty() || t.length > 44) return null
         if (TITLE_FORBIDDEN_END.indexOf(t.last()) >= 0) return null
         return if (upperTitle.matches(t)) line.trim() else null
     }
 
     /** 从章节标题或正文前几行推断其所属分卷名 */
-    fun detectVolumeFromChapter(title: String, content: String, existingVolume: String = ""): String {
+    fun detectVolumeFromChapter(title: String, content: String, existingVolume: String = "", sourceName: String = ""): String {
         if (existingVolume.isNotBlank()) return existingVolume.trim()
-        extractVolumeTitle(title)?.let { return it }
+        extractVolumeTitle(title, sourceName)?.let { return it }
         val firstLine = content.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-        extractVolumeTitle(firstLine)?.let { return it }
+        extractVolumeTitle(firstLine, sourceName)?.let { return it }
         return ""
     }
+
+    private val actTitle = Regex("^第\\s*[0-9零〇一二三四五六七八九十百千万萬两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]+(?:\\.[0-9]+)?\\s*[幕折]")
+
+    /** Compatibility for EPUB chapters imported before act labels stopped being inferred as volumes. */
+    fun storedVolumeForChapter(title: String, volume: String, sourceName: String): String =
+        if (sourceName.endsWith(".epub", true) && title.trim() == volume.trim() &&
+            actTitle.containsMatchIn(headingText(title))) "" else volume
 
     /** 归一化：统一换行符、去掉行尾空白、压缩连续空行、剔除零宽字符 */
     fun normalize(raw: String): String {

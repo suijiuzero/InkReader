@@ -202,6 +202,30 @@ object NavigationChecks {
                     check(repo.chapters(retained).map { it.id } == listOf(resets[1], resets[0], resets[3], resets[2]))
                 }
                 passed += "chapter sorting handles missing numbers, keeps unrecognized slots, and respects volume resets"
+                val longTitle = "第八幕：" + "测试长标题自动换行并完整显示".repeat(4)
+                runBlocking { repo.renameChapter(repo.chapters(first).first().id, longTitle) }
+                runner.runOnMainSync { activity.setContent {
+                    androidx.compose.runtime.key(longTitle) {
+                        InkTheme { BookDetailScreen(container, first, {}, { _, _ -> }, { _, _ -> }) }
+                    }
+                } }
+                fun longTitleHasWrapped(): Boolean {
+                    val node = find(longTitle) ?: return false
+                    val bounds = Rect().also(node::getBoundsInScreen)
+                    return bounds.height() > 36 * activity.resources.displayMetrics.density
+                }
+                await("Chapter management truncates the long title") { longTitleHasWrapped() }
+                lateinit var session: com.inkreader.ui.reader.ReaderSession
+                runner.runOnMainSync {
+                    session = com.inkreader.ui.reader.ReaderSession(container, first, container.scope)
+                    session.open(0, 0)
+                    activity.setContent {
+                        InkTheme { com.inkreader.ui.reader.TocDrawer(session, {}, { _, _ -> }) }
+                    }
+                }
+                await("Reader contents truncates the long title") { longTitleHasWrapped() }
+                check(find(context.getString(R.string.sheets_toc_default_volume)) == null)
+                passed += "chapter management and reader contents wrap long titles without creating a default volume"
                 return passed
             }
             runner.runOnMainSync { container.diagnostics.changeEnabled(true) }
