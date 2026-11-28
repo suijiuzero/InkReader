@@ -534,23 +534,30 @@ object ChapterSplitter {
             else -> regionalHeads
         }
         val skippedToc = leadingTocLines(lines, canonical, fenced)
+        val hierarchy = if (options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE, SplitMode.NUMBERED))
+            hierarchicalHeadings(lines, canonical, fenced, skippedToc, bodyLengths) else emptySet()
         val natural = if (options.detectUnnumberedTitles && regionalCandidates.isEmpty() &&
             options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE)) UnnumberedTitles.find(lines, fenced, options.reconstructedFirstTitle).toHashSet() else emptySet()
-        val regional = (regionalCandidates + natural).filterNot { it in skippedToc }.distinct().sorted()
+        val regional = (regionalCandidates + natural + hierarchy).filterNot { it in skippedToc }.distinct().sorted()
         val suggestions = if (options.modelSuggestions && options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE))
             HeadingModel.suggest(lines, fenced, (regional + skippedToc).toHashSet()) else emptyList()
         if (regional.isEmpty() && options.forcedHeadingLines.isEmpty() && suggestions.isEmpty())
             return ChapterPlan(emptyList(), emptyList(), emptyList(), 0, false, false)
         val recovered = recoverNumberGaps(lines, regional)
         val scored = scoreHeadings(lines, canonical, fenced, recovered, bodyLengths, volumeLines).toMutableList()
-        for (i in scored.indices) if (scored[i].line - 1 in natural) scored[i] = scored[i].copy(
-            score = 74, reasons = scored[i].reasons + HeadingReason.UNNUMBERED_TITLE)
+        for (i in scored.indices) {
+            val decision = scored[i]
+            if (decision.line - 1 in natural) scored[i] = decision.copy(
+                score = 74, reasons = decision.reasons + HeadingReason.UNNUMBERED_TITLE)
+            if (decision.line - 1 in hierarchy) scored[i] = decision.copy(
+                score = maxOf(74, decision.score), reasons = decision.reasons + HeadingReason.NUMBER_SEQUENCE, accepted = true)
+        }
         val existing = scored.map { it.line - 1 }.toHashSet()
         suggestions.filterNot { it.index in existing }.forEach {
             scored += HeadingDecision(it.index + 1, lines[it.index].trim(), (it.score * 100).toInt(),
                 setOf(HeadingReason.MODEL_SUGGESTION), false)
         }
-        val sequenceChoice = SequencePlanner.resolve(lines, scored, bodyLengths)
+        val sequenceChoice = SequencePlanner.resolve(lines, scored.filterNot { it.line - 1 in hierarchy }, bodyLengths)
         for (i in scored.indices) {
             val decision = scored[i]
             if (decision.line - 1 in sequenceChoice.review) scored[i] = decision.copy(
@@ -853,6 +860,59 @@ object ChapterSplitter {
     }
 
     private val bareNumber = Regex("^(?:[0-9零〇一二三四五六七八九十百千万萬两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]{1,9}|[IVXLCDM]{1,9}\\.?)$")
+    private val hierarchyNumber = Regex("^([0-9]{1,6}(?:\\.[0-9]{1,6}){0,5})(?:\\s+\\S.*|[、:：]\\s*\\S.*)?$")
+    private val bareHierarchyNumber = Regex("[0-9０-９]{1,6}(?:[.．][0-9０-９]{1,6}){0,5}")
+
+    internal fun hierarchicalNumber(title: String): List<Int>? {
+        val text = title.trim()
+        if (text.length !in 1..120 || !text.first().isDigit()) return null
+        val normalized = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+        val number = hierarchyNumber.matchEntire(normalized)?.groupValues?.get(1) ?: return null
+        return number.split('.').map { it.toInt() }
+    }
+
+    /** A standalone decimal is weak evidence. Require a parent, repeated children, and intervening prose. */
+    private fun hierarchicalHeadings(
+        lines: List<String>, canonical: List<String>, fenced: BooleanArray, skippedToc: Set<Int>, prefix: LongArray
+    ): Set<Int> {
+        val candidates = lines.indices.mapNotNull { i ->
+            if (i and 511 == 0) ParseCancellation.checkpoint()
+            if (fenced[i] || i in skippedToc) return@mapNotNull null
+            val text = canonical[i]
+            if (text.firstOrNull()?.isDigit() != true || text.length > 120) return@mapNotNull null
+            val isolated = (i == 0 || lines[i - 1].isBlank()) && (i == lines.lastIndex || lines[i + 1].isBlank())
+            if (isolated || bareHierarchyNumber.matches(text)) hierarchicalNumber(text)?.let { i to it } else null
+        }
+        val result = HashSet<Int>()
+        var start = 0
+        while (start < candidates.size) {
+            var end = start + 1
+            while (end < candidates.size) {
+                val previous = candidates[end - 1].second
+                val next = candidates[end].second
+                if (compareHierarchy(previous, next) >= 0 ||
+                    (next[0] != previous[0] && next.size != 1)) break
+                end++
+            }
+            val run = candidates.subList(start, end)
+            if (run.first().second.size == 1 && run.count { it.second.size > 1 } >= 2 &&
+                run.indices.all { i ->
+                    val line = run[i].first
+                    val next = candidates.getOrNull(start + i + 1)?.first ?: lines.size
+                    prefix[next] > prefix[line + 1]
+                }
+            ) run.forEach { result += it.first }
+            start = end
+        }
+        return result
+    }
+
+    private fun compareHierarchy(first: List<Int>, second: List<Int>): Int {
+        for (i in 0 until minOf(first.size, second.size)) {
+            if (first[i] != second[i]) return first[i].compareTo(second[i])
+        }
+        return first.size.compareTo(second.size)
+    }
     // Dotless titles require an uppercase subtitle, keeping ordinary "I was ..."
     // narrative paragraphs from breaking an otherwise coherent Roman series.
     private val romanTitled = Regex("^([IVXLCDM]{1,9})(?:\\.\\s*\\S|\\s+\\p{Lu}).{0,229}$")

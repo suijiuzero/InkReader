@@ -4,7 +4,18 @@ import android.graphics.BitmapFactory
 import java.security.MessageDigest
 
 /** Only embedded bytes enter the library. These references never fetch URLs or open arbitrary paths. */
-data class DocumentImage(val key: String, val bytes: ByteArray, val width: Int, val height: Int)
+class DocumentImage internal constructor(
+    val key: String,
+    val size: Int,
+    val width: Int,
+    val height: Int,
+    private val loadBytes: () -> ByteArray
+) {
+    constructor(key: String, bytes: ByteArray, width: Int, height: Int) :
+        this(key, bytes.size, width, height, { bytes })
+
+    fun readBytes(): ByteArray = loadBytes()
+}
 
 data class ImageReference(val key: String, val width: Int, val height: Int) {
     val marker get() = "$key:$width:$height"
@@ -18,7 +29,9 @@ object DocumentImages {
     fun validKey(key: String) = keyPattern.matches(key)
     fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
-    fun fromBytes(bytes: ByteArray): DocumentImage? {
+    fun fromBytes(bytes: ByteArray): DocumentImage? = fromBytes(bytes, null)
+
+    internal fun fromBytes(bytes: ByteArray, reload: (() -> ByteArray)?): DocumentImage? {
         if (bytes.size > 16 * 1024 * 1024) throw ParseException(ParseErrorCode.TOO_LARGE)
         if (bytes.isEmpty()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -28,7 +41,8 @@ object DocumentImages {
         if (bounds.outWidth > 100000 || bounds.outHeight > 100000 || bounds.outWidth.toLong() * bounds.outHeight > pixels)
             throw ParseException(ParseErrorCode.TOO_LARGE)
         val swap = bounds.outMimeType == "image/jpeg" && bytes.inputStream().use { DocumentImageOrientation.swapsAxes(DocumentImageOrientation.read(it)) }
-        return DocumentImage(hash(bytes), bytes, if (swap) bounds.outHeight else bounds.outWidth, if (swap) bounds.outWidth else bounds.outHeight)
+        return DocumentImage(hash(bytes), bytes.size, if (swap) bounds.outHeight else bounds.outWidth,
+            if (swap) bounds.outWidth else bounds.outHeight, reload ?: { bytes })
     }
     fun token(image: DocumentImage) = "[[ink-image:${image.key}:${image.width}:${image.height}]]"
     fun reference(marker: String): ImageReference? {

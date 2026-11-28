@@ -71,6 +71,50 @@ class AuditInstrumentation : Instrumentation() {
                 SQLiteDatabase.openDatabase(getDatabasePath(name).path, factory, SQLiteDatabase.CREATE_IF_NECESSARY, errorHandler)
         }
         try {
+            if (auditArguments?.getString("epubAudit") == "true") {
+                val source = File(targetContext.cacheDir, "epub-audit-input.epub")
+                val chapterCount = checkNotNull(auditArguments?.getString("chapterCount")).toInt()
+                val imageCount = checkNotNull(auditArguments?.getString("imageCount")).toInt()
+                val expectedTitles = checkNotNull(auditArguments?.getString("titleDigest"))
+                val expectedImages = checkNotNull(auditArguments?.getString("imageDigest"))
+                val checks = runBlocking {
+                    val repo = BookRepository(isolated)
+                    try {
+                        val uri = android.net.Uri.fromFile(source)
+                        val options = SplitOptions()
+                        val preview = repo.previewImport(listOf(uri), ImportMode.SEPARATE, options, ImportOrder.AUTO)
+                        check(preview.estimatedChapters == chapterCount)
+                        val result = repo.importResumable(listOf(uri), ImportMode.SEPARATE, null, options, ImportOrder.AUTO) { _, _ -> }
+                        check(result.failed.isEmpty() && result.bookIds.size == 1) { "EPUB import failed" }
+                        val chapters = repo.chapters(result.bookIds.single())
+                        check(chapters.size == chapterCount)
+                        val titleDigest = com.inkreader.parse.DocumentImages.hash(chapters.joinToString("\n") { it.title }.toByteArray())
+                        check(titleDigest == expectedTitles) { "EPUB title order differs from spine" }
+                        val references = chapters.flatMap { chapter ->
+                            val text = repo.chapterText(chapter)
+                            check(text.isNotBlank())
+                            repo.chapterRich(chapter, text.length)?.blocks.orEmpty()
+                                .filter { it.kind == com.inkreader.parse.RichKind.IMAGE }
+                                .map { block ->
+                                    check(text[block.start] == '\uFFFC')
+                                    checkNotNull(com.inkreader.parse.DocumentImages.reference(block.marker)).key
+                                }
+                        }
+                        check(references.size == imageCount)
+                        val imageDigest = com.inkreader.parse.DocumentImages.hash(references.joinToString("\n").toByteArray())
+                        check(imageDigest == expectedImages) { "EPUB image references differ from spine" }
+                        val assets = references.toSet().map(repo.files::imageFile)
+                        check(assets.all { it.isFile } && assets.sumOf { it.length() } > 96L * 1024 * 1024)
+                        check(isolated.cacheDir.listFiles().orEmpty().none { it.name.startsWith("epub-import-") })
+                        "PASS EPUB preview, $chapterCount chapter titles, $imageCount image references, and archive cleanup"
+                    } finally {
+                        repo.db.close()
+                    }
+                }
+                results.putString("stream", checks)
+                finish(-1, results)
+                return
+            }
             if (auditArguments?.getString("duplicateImport") == "true") {
                 val report = runBlocking { DuplicateChapterImportChecks.run(isolated) }
                 results.putString("stream", report.toString(2)); finish(-1, results); return

@@ -11,8 +11,8 @@ import java.io.ByteArrayInputStream
  *  `META-INF/container.xml` → 找到 .opf → 读 metadata（书名/作者）、manifest（文件清单）、
  *  spine（**阅读顺序**，这才是章节顺序的权威来源，不能按压缩包里的文件名排）。
  *
- * 一个 spine 项就是一个 XHTML 文件 = 一本书里自然的一章；章名优先取文件里第一个标题，
- * 其次 `<title>`，都没有就用序号。正文沿用 [HtmlTextExtractor]，与 HTML 导入完全一致。
+ * 优先使用 XHTML 正文标题，同一文件内可按明确标记的层级编号再分章。
+ * 缺少正文标题时使用 `<title>` 或序号。
  */
 class EpubParser : DocumentParser {
 
@@ -35,12 +35,18 @@ class EpubParser : DocumentParser {
     override fun parse(bytes: ByteArray, displayName: String): ParsedDoc {
         val entries = readEntries(bytes)
         if (entries.isEmpty()) throw ParseException(ParseErrorCode.CORRUPTED, format, "压缩包为空")
+        return parseArchive(displayName, entries::get, deferredImages = false)
+    }
 
-        val container = lookup(entries, "META-INF/container.xml")
+    internal fun parse(archive: EpubArchive.Reader, displayName: String): ParsedDoc =
+        parseArchive(displayName, archive::read, deferredImages = true)
+
+    private fun parseArchive(displayName: String, load: (String) -> ByteArray?, deferredImages: Boolean): ParsedDoc {
+        val container = load("META-INF/container.xml")
             ?: throw ParseException(ParseErrorCode.CORRUPTED, format, "缺少 container.xml")
         val opfPath = parseContainer(container)
             ?: throw ParseException(ParseErrorCode.CORRUPTED, format, "container.xml 里没有 rootfile")
-        val opfBytes = lookup(entries, opfPath)
+        val opfBytes = load(opfPath)
             ?: throw ParseException(ParseErrorCode.CORRUPTED, format, "缺少 $opfPath")
         val opf = parseOpf(opfBytes)
             ?: throw ParseException(ParseErrorCode.CORRUPTED, format, "无法解析 $opfPath")
@@ -48,7 +54,7 @@ class EpubParser : DocumentParser {
         val baseDir = opfPath.substringBeforeLast('/', "")
         val byId = opf.items.associateBy { it.id }
         val navIds = opf.items
-            .filter { it.properties.contains("nav", ignoreCase = true) }
+            .filter { item -> item.properties.split(Regex("\\s+")).any { it.equals("nav", ignoreCase = true) } }
             .map { it.id }
             .toSet()
 
@@ -58,18 +64,33 @@ class EpubParser : DocumentParser {
 
         fun addFrom(item: ManifestItem) {
             val href = resolve(baseDir, item.href)
-            val raw = lookup(entries, href) ?: throw ParseException(ParseErrorCode.CORRUPTED, format, "缺少正文 $href")
+            val raw = load(href) ?: throw ParseException(ParseErrorCode.CORRUPTED, format, "缺少正文 $href")
             val html = HtmlTextExtractor.decodeHtml(raw)
-            val ex = HtmlTextExtractor.extract(html) { reference -> media.fromArchive(reference, href.substringBeforeLast('/', ""), entries) }
+            val base = href.substringBeforeLast('/', "")
+            val ex = HtmlTextExtractor.extract(html) { reference -> media.fromArchive(reference, base, load, deferredImages) }
             if (ex.paragraphs.isEmpty()) return
             val content = ex.paragraphs.joinToString("\n\n") { it.text }.trim()
             if (content.isEmpty()) return
             sourceBodies += content
             val heading = ex.paragraphs.firstOrNull { it.level >= 0 }?.text?.trim()
-            val title = heading?.takeIf { it.isNotEmpty() && it.length <= 40 }
-                ?: ex.title?.takeIf { it.isNotBlank() && it.length <= 40 }
+            val title = heading?.takeIf { it.isNotEmpty() }?.take(240)
+                ?: ex.title?.takeIf { it.isNotBlank() }?.take(240)
                 ?: "第 ${parts.size + 1} 章"
-            val body = if (ex.paragraphs.size > 1 && ex.paragraphs.first().level >= 0 && ex.paragraphs.first().text.trim() == title)
+            val numbered = ex.paragraphs.mapIndexedNotNull { index, para ->
+                if (para.level >= 0) ChapterSplitter.hierarchicalNumber(para.text)?.let { index to it } else null
+            }
+            if (numbered.size >= 2 && numbered.any { it.second.size > 1 }) {
+                val start = numbered.first().first
+                if (start > 0) parts += ChapterSplitter.Part(title, ex.paragraphs.take(start).joinToString("\n\n") { it.text })
+                numbered.forEachIndexed { index, (line, _) ->
+                    val end = numbered.getOrNull(index + 1)?.first ?: ex.paragraphs.size
+                    val name = ex.paragraphs[line].text
+                    val body = ex.paragraphs.subList(line + 1, end).joinToString("\n\n") { it.text }
+                    parts += ChapterSplitter.Part(name.take(240), body.ifEmpty { name })
+                }
+                return
+            }
+            val body = if (ex.paragraphs.size > 1 && ex.paragraphs.first().level >= 0)
                 ex.paragraphs.drop(1).joinToString("\n\n") { it.text }.trim() else content
             parts += ChapterSplitter.Part(title, body.ifEmpty { content })
         }
@@ -103,9 +124,6 @@ class EpubParser : DocumentParser {
     }
 
     // ---------------------------------------------------------------- ZIP
-
-    private fun lookup(entries: Map<String, ByteArray>, path: String): ByteArray? =
-        entries[normalize(path)]
 
     private fun normalize(path: String): String {
         var p = path.trim()

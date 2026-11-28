@@ -153,7 +153,7 @@ class DocxParser {
             if (event == XmlPullParser.START_TAG && local(parser.name) == "Relationship" && !attr(parser, "TargetMode").equals("External", true)) {
                 val id = attr(parser, "Id"); val target = attr(parser, "Target")
                 if (id != null && target != null && attr(parser, "Type")?.endsWith("/image") == true)
-                    media.fromArchive(target, "word", entries)?.let { result[id] = it }
+                    media.fromArchive(target, "word", entries::get)?.let { result[id] = it }
             }
             event = parser.next()
         }

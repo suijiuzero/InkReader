@@ -28,6 +28,35 @@ class ChapterSplitterTest {
     ) = ChapterSplitter.split(ChapterSplitter.normalize(raw), "正文", options)
 
     @Test
+    fun dottedNumbersRetainTheirParentsAndAllowGaps() {
+        val titles = listOf("1", "1.1", "1.2", "１．５", "1.10 归途", "2")
+        val raw = titles.withIndex().joinToString("\n\n") { (index, title) -> "$title\n\n$body $index" }
+        for (mode in listOf(SplitMode.SMART, SplitMode.IN_FILE, SplitMode.NUMBERED)) {
+            val parts = split(raw, SplitOptions(mode = mode, cleanWatermark = false))
+            assertEquals(titles, parts.map { it.title })
+            assertEquals(titles.indices.map { "$body $it" }, parts.map { it.content })
+        }
+    }
+
+    @Test
+    fun dottedTableOfContentsAndStandaloneDecimalsDoNotCreateChapters() {
+        val titles = listOf("1", "1.1", "1.2", "1.5", "2")
+        val contents = "目录\n\n" + titles.joinToString("\n\n") + "\n\n"
+        val raw = titles.withIndex().joinToString("\n\n") { (index, title) -> "$title\n\n$body $index" }
+        assertEquals(titles, split(contents + raw).map { it.title })
+        assertEquals(1, split("$body\n\n3.14\n\n$body\n\n6.28\n\n$body").size)
+    }
+
+    @Test
+    fun standaloneDottedHeadingsCanTouchTheirBodyLines() {
+        val titles = listOf("1", "1.1", "1.2", "1.5", "2")
+        val raw = titles.withIndex().joinToString("\n") { (index, title) -> "$title\n正文 $index。" }
+        val parts = split(raw)
+        assertEquals(titles, parts.map { it.title })
+        assertEquals(titles.indices.map { "正文 $it。" }, parts.map { it.content })
+    }
+
+    @Test
     fun chaptersWithSections_splitByChapterOnly() {
         val raw = """
             第一章 初见

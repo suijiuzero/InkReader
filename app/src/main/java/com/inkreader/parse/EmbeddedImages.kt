@@ -4,12 +4,16 @@ package com.inkreader.parse
 internal class EmbeddedImages {
     val images = LinkedHashMap<String, DocumentImage>()
     private var retained = 0L
-    fun add(bytes: ByteArray): String? {
+    fun add(bytes: ByteArray): String? = add(bytes, null)
+
+    private fun add(bytes: ByteArray, reload: (() -> ByteArray)?): String? {
         ParseCancellation.checkpoint()
-        val image = DocumentImages.fromBytes(bytes) ?: return null
+        val image = DocumentImages.fromBytes(bytes, reload) ?: return null
         if (image.key !in images) {
-            if (images.size >= 2048 || retained + bytes.size > 96L * 1024 * 1024) throw ParseException(ParseErrorCode.TOO_LARGE)
-            images[image.key] = image; retained += bytes.size
+            val memoryBytes = if (reload == null) bytes.size else 0
+            if (images.size >= 2048 || retained + memoryBytes > 96L * 1024 * 1024) throw ParseException(ParseErrorCode.TOO_LARGE)
+            images[image.key] = image
+            retained += memoryBytes
         }
         return DocumentImages.token(image)
     }
@@ -20,10 +24,15 @@ internal class EmbeddedImages {
         val data = runCatching { android.util.Base64.decode(reference.substring(comma + 1), android.util.Base64.DEFAULT) }.getOrNull() ?: return null
         return add(data)
     }
-    fun fromArchive(reference: String, baseDir: String, entries: Map<String, ByteArray>): String? {
+    private val archiveTokens = HashMap<String, String>()
+
+    fun fromArchive(reference: String, baseDir: String, load: (String) -> ByteArray?, deferred: Boolean = false): String? {
         dataUri(reference)?.let { return it }
         if (reference.contains(':') || reference.startsWith("//")) return null
         val path = EpubArchive.resolve(baseDir, reference)
-        return entries[path]?.let(::add)
+        archiveTokens[path]?.let { return it }
+        val bytes = load(path) ?: return null
+        val reload = if (deferred) ({ checkNotNull(load(path)) }) else null
+        return add(bytes, reload)?.also { archiveTokens[path] = it }
     }
 }

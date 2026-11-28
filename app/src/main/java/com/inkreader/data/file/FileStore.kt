@@ -25,9 +25,12 @@ class FileStore(context: Context) {
         return File(imageRoot, "$key.img")
     }
     fun writeImage(image: com.inkreader.parse.DocumentImage) = withMediaWrite {
-        require(com.inkreader.parse.DocumentImages.hash(image.bytes) == image.key)
         val target = imageFile(image.key)
-        if (!target.isFile || target.length() != image.bytes.size.toLong()) atomicWrite(target, image.bytes)
+        if (!target.isFile || target.length() != image.size.toLong()) {
+            val bytes = image.readBytes()
+            require(bytes.size == image.size && com.inkreader.parse.DocumentImages.hash(bytes) == image.key)
+            atomicWrite(target, bytes)
+        }
         mediaDirty = true
     }
     /** Called after a completed/rolled-back media operation; staging and reference writes share this lock. */

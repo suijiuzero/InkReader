@@ -167,13 +167,10 @@ class BookRepository(context: Context) {
     }
 
     private fun openIndexedSource(uri: Uri): InputStream {
+        if ((declaredSize(uri) ?: 0L) > MAX_IMPORT_BYTES) throw ParseException(ParseErrorCode.TOO_LARGE)
         if (uri.scheme == "file") {
             val file = File(uri.path ?: throw IOException("Missing path"))
-            if (file.length() > MAX_IMPORT_BYTES) throw ParseException(ParseErrorCode.TOO_LARGE)
             return file.inputStream()
-        }
-        appContext.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use {
-            if (it.moveToFirst() && !it.isNull(0) && it.getLong(0) > MAX_IMPORT_BYTES) throw ParseException(ParseErrorCode.TOO_LARGE)
         }
         return appContext.contentResolver.openInputStream(uri) ?: throw IOException("Cannot read source")
     }
@@ -324,9 +321,14 @@ class BookRepository(context: Context) {
                 if (indexed != null) { inspected++; continue }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { failed++; continue }
-            val bytes = try { readBytes(uri, currentCoroutineContext()) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-            if (bytes == null) { failed++; continue }
-            val parsed = try { runInterruptible { parseFile(bytes, name, options, diagnostics = i == 0) } } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+            val cancellation = currentCoroutineContext()
+            val parsed = try {
+                runInterruptible {
+                    openParsedFile(uri, name, options, cancellation, diagnostics = i == 0).use {
+                        it.copy(images = emptyMap(), release = {})
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
             if (parsed == null) { failed++; continue }
             inspected++
             if (i == 0) {
@@ -465,29 +467,19 @@ class BookRepository(context: Context) {
                     results += ImportFileResult(name, false, if (e is ParseException) ParseErrors.reason(appContext, e) else e.message.orEmpty())
                     continue
                 }
-                val bytes = try {
-                    readBytes(uri, cancellation)
-                } catch (e: ParseException) {
-                    results += ImportFileResult(name, false, ParseErrors.reason(appContext, e))
-                    continue
-                }
-                if (bytes == null) {
-                    results += ImportFileResult(name, false, ParseErrors.reason(appContext, ParseErrorCode.READ_FAILED))
-                    continue
-                }
                 val parsed = try {
-                    parseFile(bytes, name, splitOptions)
+                    openParsedFile(uri, name, splitOptions, cancellation)
                 } catch (e: ParseException) {
                     results += ImportFileResult(name, false, ParseErrors.reason(appContext, e))
                     continue
                 }
-                val fileTitle = ChapterSplitter.titleFromFileName(name)
-                val units = splitUnitsWithVolume(parsed, fileTitle, splitOptions)
                 var fileAdded = 0
                 val staged = ArrayList<String>()
                 val previousIndex = index
                 val previousChars = totalChars
                 try {
+                val fileTitle = ChapterSplitter.titleFromFileName(name)
+                val units = splitUnitsWithVolume(parsed, fileTitle, splitOptions)
                 db.inTransaction {
                 for (u in units) {
                     cancellation.ensureActive()
@@ -521,6 +513,8 @@ class BookRepository(context: Context) {
                     if (e is CancellationException) throw e
                     results += ImportFileResult(name, false, e.localizedMessage ?: appContext.getString(R.string.action_unknown_error))
                     continue
+                } finally {
+                    parsed.close()
                 }
                 results += ImportFileResult(name, true, bookId = bookId, chapterCount = fileAdded)
             }
@@ -594,19 +588,11 @@ class BookRepository(context: Context) {
                 results += ImportFileResult(name, false, if (e is ParseException) ParseErrors.reason(appContext, e) else e.message.orEmpty())
                 continue
             }
-            val bytes = try {
-                readBytes(uri, currentCoroutineContext())
-            } catch (e: ParseException) {
-                results += ImportFileResult(name, false, ParseErrors.reason(appContext, e))
-                continue
-            }
-            if (bytes == null) {
-                results += ImportFileResult(name, false, ParseErrors.reason(appContext, ParseErrorCode.READ_FAILED))
-                continue
-            }
             val before = ids.size
             val chapters = try {
-                importSingle(bytes, name, customTitle, ids, splitOptions, cancellation, receipt)
+                openParsedFile(uri, name, splitOptions, cancellation).use { parsed ->
+                    importSingle(parsed, name, customTitle, ids, splitOptions, cancellation, receipt)
+                }
             } catch (e: ParseException) {
                 results += ImportFileResult(name, false, ParseErrors.reason(appContext, e))
                 continue
@@ -647,8 +633,11 @@ class BookRepository(context: Context) {
         val textPreview: String = "",
         val sourceText: String? = null,
         val images: Map<String, com.inkreader.parse.DocumentImage> = emptyMap(),
-        val sourceParts: List<String>? = null
-    )
+        val sourceParts: List<String>? = null,
+        private val release: () -> Unit = {}
+    ) : java.io.Closeable {
+        override fun close() = release()
+    }
 
     /** 章节正文定稿：正文（纯文本）+ 可选的样式覆盖 */
     private class ChapterBody(val text: String, val rich: RichChapter?,
@@ -688,7 +677,10 @@ class BookRepository(context: Context) {
                 throw ParseException(ParseErrorCode.NO_CONTENT, DocumentFormat.TXT)
             return FileParse(parsed.parts, parsed.title, "", SourceType.TXT, parsed.analysis, parsed.encoding, parsed.textPreview)
         }
-        val doc = DocumentParsers.parse(bytes, name)
+        return parseDocument(DocumentParsers.parse(bytes, name), options)
+    }
+
+    private fun parseDocument(doc: com.inkreader.parse.ParsedDoc, options: SplitOptions): FileParse {
         val sourceType = DocumentParsers.sourceTypeOf(doc.format)
         // 显式档位（强制按章 / 按编号 / 固定字数 / 自定义前缀）：**任何格式**都按提取出来的纯文本重切。
         // 以前这段只在 TXT 上生效 —— docx / epub / pdf 选了这些档位其实什么都不做，和界面承诺不符。
@@ -772,7 +764,7 @@ class BookRepository(context: Context) {
                     )
                 )
 
-            looksLikeRealChapters(parts) ->
+            parsed.sourceType == SourceType.EPUB || looksLikeRealChapters(parts) ->
                 parts.map {
                     ChapterSplitter.Part(
                         title = it.title.ifBlank { fileTitle },
@@ -832,7 +824,7 @@ class BookRepository(context: Context) {
 
     /** 导入单个文件为一本书，返回章节数 */
     private fun importSingle(
-        bytes: ByteArray,
+        parsedFile: FileParse,
         name: String,
         customTitle: String?,
         ids: MutableList<Long>,
@@ -840,7 +832,6 @@ class BookRepository(context: Context) {
         cancellation: CoroutineContext = EmptyCoroutineContext,
         receipt: String = ""
     ): Int {
-        val parsedFile = parseFile(bytes, name, splitOptions)
         val fileTitle = ChapterSplitter.titleFromFileName(name)
         val parts = if (splitOptions.mode == SplitMode.PER_FILE) {
             splitUnitsWithVolume(parsedFile, fileTitle, splitOptions)
@@ -998,25 +989,17 @@ class BookRepository(context: Context) {
                 errors += appContext.getString(R.string.err_file_reason, name, if (e is ParseException) ParseErrors.reason(appContext, e) else e.message.orEmpty())
                 continue
             }
-            val bytes = try {
-                readBytes(uri, currentCoroutineContext())
-            } catch (e: ParseException) {
-                errors += appContext.getString(R.string.err_file_reason, name, ParseErrors.reason(appContext, e)); continue
-            }
-            if (bytes == null) {
-                errors += appContext.getString(R.string.err_file_reason, name, ParseErrors.reason(appContext, ParseErrorCode.READ_FAILED)); continue
-            }
             val parsed = try {
-                parseFile(bytes, name, splitOptions)
+                openParsedFile(uri, name, splitOptions, cancellation)
             } catch (e: ParseException) {
                 errors += appContext.getString(R.string.err_file_reason, name, ParseErrors.reason(appContext, e)); continue
             }
-            val fileTitle = ChapterSplitter.titleFromFileName(name)
-            val units = splitUnitsWithVolume(parsed, fileTitle, splitOptions)
             val staged = ArrayList<String>()
             val pendingInserted = ArrayList<Pair<Long, String>>()
             val previousIndex = index
             try {
+            val fileTitle = ChapterSplitter.titleFromFileName(name)
+            val units = splitUnitsWithVolume(parsed, fileTitle, splitOptions)
             db.inTransaction {
             for (u in units) {
                 cancellation.ensureActive()
@@ -1045,6 +1028,8 @@ class BookRepository(context: Context) {
                 index = previousIndex
                 if (e is CancellationException) throw e
                 errors += appContext.getString(R.string.err_file_reason, name, e.localizedMessage ?: appContext.getString(R.string.action_unknown_error))
+            } finally {
+                parsed.close()
             }
         }
         if (fileOrder == ImportOrder.AUTO) insertByChapterOrder(bookId, inserted)
@@ -1060,6 +1045,7 @@ class BookRepository(context: Context) {
         }
         if (withOrder.isEmpty()) return
         val all = db.chaptersOf(bookId)
+        if (hasStructuredOrder(all)) return
         val volumes = all.map { it.volume }.filter { it.isNotBlank() }.distinct()
         if (volumes.size > 1 || ChapterSplitter.hasChapterNumberReset(all.map { ChapterSplitter.chapterOrderFromTitle(it.title) })) return
         val newIds = inserted.map { it.first }.toSet()
@@ -1081,7 +1067,7 @@ class BookRepository(context: Context) {
     /** Conservative ordering for automatic import. */
     suspend fun autoSortChapters(bookId: Long): Int = bookWrite(bookId) {
         val all = db.chaptersOf(bookId)
-        if (all.size <= 1) return@bookWrite all.size
+        if (all.size <= 1 || hasStructuredOrder(all)) return@bookWrite all.size
         val orders = all.map { ChapterSplitter.chapterOrderFromTitle(it.title) }
         if (ChapterSplitter.hasChapterNumberReset(orders)) return@bookWrite all.size
         val slots = all.indices.filter { orders[it] != null }
@@ -1093,6 +1079,11 @@ class BookRepository(context: Context) {
             reorderChapters(bookId, sorted.map { it.id })
         }
         sorted.size
+    }
+
+    private fun hasStructuredOrder(chapters: List<Chapter>): Boolean = chapters.any {
+        it.sourceName.endsWith(".epub", ignoreCase = true) ||
+            (ChapterSplitter.hierarchicalNumber(it.title)?.size ?: 0) > 1
     }
 
     enum class ChapterSortResult { SORTED, ALREADY_SORTED, NOT_ENOUGH_NUMBERS, AMBIGUOUS_NUMBERING }
@@ -1881,6 +1872,52 @@ class BookRepository(context: Context) {
             }
         }
         return name ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    private fun openParsedFile(
+        uri: Uri, name: String, options: SplitOptions, cancellation: CoroutineContext, diagnostics: Boolean = false
+    ): FileParse {
+        if (!name.endsWith(".epub", ignoreCase = true)) {
+            val bytes = readBytes(uri, cancellation) ?: throw ParseException(ParseErrorCode.READ_FAILED)
+            return parseFile(bytes, name, options, diagnostics)
+        }
+
+        val staged = try { File.createTempFile("epub-import-", ".zip", appContext.cacheDir) }
+        catch (e: IOException) { throw ParseException(ParseErrorCode.READ_FAILED, DocumentFormat.EPUB, e.message) }
+        var zip: java.util.zip.ZipFile? = null
+        fun release() {
+            runCatching { zip?.close() }
+            staged.delete()
+        }
+        try {
+            try {
+                openIndexedSource(uri).use { input ->
+                    staged.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var size = 0L
+                        while (true) {
+                            cancellation.ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            size += count
+                            if (size > MAX_IMPORT_BYTES) throw ParseException(ParseErrorCode.TOO_LARGE, DocumentFormat.EPUB)
+                            output.write(buffer, 0, count)
+                        }
+                        if (size == 0L) throw ParseException(ParseErrorCode.EMPTY, DocumentFormat.EPUB)
+                    }
+                }
+            } catch (e: IOException) {
+                throw ParseException(ParseErrorCode.READ_FAILED, DocumentFormat.EPUB, e.message)
+            }
+            val archive = java.util.zip.ZipFile(staged).also { zip = it }
+            val entries = com.inkreader.parse.EpubArchive.Reader(archive) { cancellation.ensureActive() }
+            val doc = com.inkreader.parse.EpubParser().parse(entries, name)
+            return parseDocument(doc, options).copy(release = ::release)
+        } catch (e: Throwable) {
+            release()
+            if (e is ParseException || e is CancellationException || e !is Exception) throw e
+            throw ParseException(ParseErrorCode.CORRUPTED, DocumentFormat.EPUB, e.message)
+        }
     }
 
     private fun readBytes(uri: Uri, cancellation: CoroutineContext = EmptyCoroutineContext): ByteArray? {

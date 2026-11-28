@@ -138,6 +138,23 @@ object DocumentImageChecks {
             for (key in DocumentImages.references(repo.chapterRich(chapter, text.length))) check(repo.files.imageFile(key).isFile)
         }
         passed += "backup v2 restores shared assets; missing-image rollback and orphan collection"
+        val hierarchy = listOf("1", "1.1", "1.2", "1.5", "2")
+        val numbered = zipFile("Numbered.epub", linkedMapOf(
+            "META-INF/container.xml" to xml("<container><rootfiles><rootfile full-path=\"book.opf\"/></rootfiles></container>"),
+            "book.opf" to xml("<package><manifest><item id=\"story\" href=\"text.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"story\"/></spine></package>"),
+            "text.xhtml" to xml("<html><body>" + hierarchy.withIndex().joinToString("") { (i, title) ->
+                val level = if ('.' in title) 2 else 1
+                "<h$level>$title</h$level><p>Chapter body $i.</p>"
+            } + "</body></html>")
+        ))
+        val target = repo.createManualBook("Numbered target", "")
+        check(repo.appendFilesAsChapters(target, listOf(Uri.fromFile(numbered)),
+            splitOptions = SplitOptions(cleanWatermark = false), fileOrder = ImportOrder.AUTO) { _, _ -> }.isEmpty())
+        val numberedChapters = repo.chapters(target).drop(1)
+        check(numberedChapters.map { it.title } == hierarchy)
+        check(numberedChapters.map { repo.chapterText(it) } == hierarchy.indices.map { "Chapter body $it." })
+        repo.deleteBook(target)
+        passed += "EPUB append preserves parent and dotted subsection titles in a single spine document"
         val restored = repo.books(ShelfSort.ADDED).first { it.title == "Image DOCX" }.id
         return Result(restored, JSONObject().put("passed", true).put("checks", org.json.JSONArray(passed)).put("storedAssets", imageKeys.size))
     }

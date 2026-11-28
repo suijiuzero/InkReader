@@ -50,4 +50,32 @@ class EpubArchiveTest {
         try { EpubArchive.read(bytes); fail("CRC failure must abort") }
         catch (_: java.util.zip.ZipException) { }
     }
+
+    @Test fun fileBackedReaderRejectsCorruptUsedMember() {
+        val data = "valid".toByteArray()
+        val file = kotlin.io.path.createTempFile(suffix = ".epub").toFile()
+        try {
+            ZipOutputStream(file.outputStream()).use { zip ->
+                val entry = ZipEntry("a.xhtml").apply {
+                    method = ZipEntry.STORED
+                    size = data.size.toLong()
+                    compressedSize = size
+                    crc = java.util.zip.CRC32().apply { update(data) }.value
+                }
+                zip.putNextEntry(entry)
+                zip.write(data)
+                zip.closeEntry()
+            }
+            java.io.RandomAccessFile(file, "rw").use {
+                it.seek(30L + "a.xhtml".length)
+                it.writeByte('X'.code)
+            }
+            java.util.zip.ZipFile(file).use { zip ->
+                val reader = EpubArchive.Reader(zip)
+                assertThrows(IllegalStateException::class.java) { reader.read("a.xhtml") }
+            }
+        } finally {
+            file.delete()
+        }
+    }
 }
