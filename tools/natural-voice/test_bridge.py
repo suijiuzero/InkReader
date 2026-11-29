@@ -87,6 +87,111 @@ class BridgeTest(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(self.server.worker.model, model)
 
+    def test_cloud_config_requires_console_csrf_token(self):
+        from unittest.mock import patch
+        import urllib.parse
+        original = dict(self.server.config)
+        def post(token=None):
+            data = {'action': 'clear'}
+            if token is not None:
+                data['csrf'] = token
+            client = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
+            try:
+                client.request('POST', '/local/azure', body=urllib.parse.urlencode(data),
+                    headers={'Host': f'127.0.0.1:{self.server.server_port}',
+                             'Origin': 'https://untrusted.invalid', 'Content-Type': 'application/x-www-form-urlencoded'})
+                response = client.getresponse(); response.read(); return response.status
+            finally:
+                client.close()
+        try:
+            with patch('bridge.save_config') as saved:
+                self.assertEqual(post(), 403)
+                self.assertEqual(post('wrong'), 403)
+                saved.assert_not_called()
+            self.assertEqual(self.server.config, original)
+            client = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
+            try:
+                client.request('GET', '/', headers={'Host': f'127.0.0.1:{self.server.server_port}'})
+                page = client.getresponse().read().decode('utf-8')
+                self.assertIn(self.server.console_token, page)
+            finally:
+                client.close()
+            with patch('bridge.save_config') as saved:
+                self.assertEqual(post(self.server.console_token), 303)
+                saved.assert_called_once()
+            self.server.config['azure_key'] = 'fixture-key'
+            self.server.config['azure_region'] = 'eastasia'
+            before_failure = dict(self.server.config)
+            with patch('bridge.save_config', side_effect=OSError('fixture write failure')):
+                self.assertEqual(post(self.server.console_token), 400)
+            self.assertEqual(self.server.config, before_failure)
+        finally:
+            self.server.config.clear(); self.server.config.update(original)
+
+    def test_cloud_redirect_never_forwards_key_or_text(self):
+        import urllib.request
+        import urllib.error
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from bridge import NoCloudRedirects
+        seen = []
+        class Redirect(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_POST(self):
+                seen.append(self.path)
+                self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                self.send_response(302); self.send_header('Location', '/sink'); self.end_headers()
+            def do_GET(self):
+                seen.append(self.path); self.send_response(200); self.end_headers()
+        server = HTTPServer(('127.0.0.1', 0), Redirect)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            request = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/start', data=b'fixture text',
+                headers={'Ocp-Apim-Subscription-Key': 'fixture-key'})
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                urllib.request.build_opener(urllib.request.ProxyHandler({}), NoCloudRedirects()).open(request, timeout=2)
+            self.assertEqual(raised.exception.code, 302)
+            self.assertEqual(seen, ['/start'])
+        finally:
+            server.shutdown(); server.server_close()
+
+    def test_launcher_validates_service_identity(self):
+        import os
+        if os.name != 'nt':
+            self.skipTest('Windows launcher')
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        reply = {'service': 'other', 'id': 'fixture-id'}
+        class Health(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                data = json.dumps(reply).encode()
+                self.send_response(200); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
+        server = HTTPServer(('127.0.0.1', 0), Health)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory(prefix='ink-voice-audit-') as folder:
+                root = Path(folder)
+                (root / 'config.json').write_text(json.dumps({'key': 'fixture-key', 'id': 'fixture-id'}))
+                script = root / 'probe.ps1'
+                script.write_text("param($launcher,$runtimeDir,[int]$port)\n"
+                    "$ast=[System.Management.Automation.Language.Parser]::ParseFile($launcher,[ref]$null,[ref]$null)\n"
+                    "$fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-VoicePort'},$true)\n"
+                    "Invoke-Expression $fn.Extent.Text\nTest-VoicePort $port\n")
+                def probe():
+                    return subprocess.check_output(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script),
+                        str(Path(__file__).with_name('Start-MoYueVoice.ps1')), str(root), str(server.server_port)], text=True).strip()
+                self.assertEqual(probe(), 'False')
+                reply['service'] = 'INKREADER_VOICE_V1'
+                self.assertEqual(probe(), 'True')
+                reply['id'] = 'other'
+                self.assertEqual(probe(), 'False')
+        finally:
+            server.shutdown(); server.server_close()
+
     def test_invalid_model_is_rejected(self):
         for model in ('other', 'Local-Xiaoxiao', [], {}, None):
             self.assertEqual(self.request('/v1/speak', json.dumps(dict(text='hello', model=model)))[0], 400)

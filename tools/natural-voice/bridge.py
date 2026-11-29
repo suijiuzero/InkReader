@@ -93,6 +93,12 @@ def build_azure_ssml(text, rate, pitch, language="zh-CN", style=""):
             f"{inner}</voice></speak>")
 
 
+class NoCloudRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Subscription keys and book text belong only to the configured HTTPS endpoint.
+        raise urllib.error.HTTPError(req.full_url, code, "Cloud redirect refused", headers, fp)
+
+
 class AzureCloudSynthesizer:
     def synthesize(self, text, rate, pitch, language, key, region, style=""):
         if not AZURE_REGION_RE.match(region) or not key:
@@ -108,7 +114,7 @@ class AzureCloudSynthesizer:
                 "User-Agent": "InkReaderVoiceBridge/1",
             },
         )
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with urllib.request.build_opener(NoCloudRedirects()).open(req, timeout=12) as resp:
             audio = resp.read(12_000_001)
         if not 44 < len(audio) <= 12_000_000 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
             raise ValueError("无效云端音频")
@@ -181,6 +187,8 @@ class BridgeServer(ThreadingHTTPServer):
         self.config = config
         self.worker = worker
         self.cloud = cloud or AzureCloudSynthesizer()
+        self.console_token = secrets.token_urlsafe(32)
+        self.config_lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(8)
         super().__init__(address, Handler)
 
@@ -263,6 +271,7 @@ class Handler(BaseHTTPRequestHandler):
                     "<div class='card'><h2>晓晓 (云端) · Azure Speech API</h2>"
                     f"<p>当前状态：<b>{az_status}</b></p>"
                     "<form method='post' action='/local/azure'>"
+                    f"<input type='hidden' name='csrf' value='{self.server.console_token}'>"
                     "<label>Azure Speech Key（留空且点清除可移除，不回显旧密钥）</label>"
                     "<input type='password' name='azure_key' autocomplete='off' placeholder='输入 Azure Speech Key'>"
                     "<label>区域 Region（如 eastasia / southeastasia / eastus）</label>"
@@ -290,21 +299,28 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < length <= 8192:
                     raise ValueError()
                 form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8"), keep_blank_values=True)
-                action = (form.get("action") or ["save"])[0]
-                if action == "clear":
-                    self.server.config.pop("azure_key", None)
-                    self.server.config.pop("azure_region", None)
-                    self.server.config.pop("azure_style", None)
-                else:
-                    region = (form.get("azure_region") or [""])[0].strip().lower()
-                    key = (form.get("azure_key") or [""])[0].strip() or (self.server.config.get("azure_key") or "")
-                    style = (form.get("azure_style") or [""])[0].strip()
-                    if not key or not AZURE_REGION_RE.match(region) or style not in AZURE_STYLES:
-                        raise ValueError()
-                    self.server.config["azure_key"] = key
-                    self.server.config["azure_region"] = region
-                    self.server.config["azure_style"] = style
-                save_config(self.server.config)
+                token = (form.get("csrf") or [""])[0]
+                if not hmac.compare_digest(token.encode("utf-8"), self.server.console_token.encode("utf-8")):
+                    self.reply(403, {"error": "请从本机配置页面提交"})
+                    return
+                with self.server.config_lock:
+                    action = (form.get("action") or ["save"])[0]
+                    updated = dict(self.server.config)
+                    if action == "clear":
+                        updated.pop("azure_key", None)
+                        updated.pop("azure_region", None)
+                        updated.pop("azure_style", None)
+                    else:
+                        region = (form.get("azure_region") or [""])[0].strip().lower()
+                        key = (form.get("azure_key") or [""])[0].strip() or (self.server.config.get("azure_key") or "")
+                        style = (form.get("azure_style") or [""])[0].strip()
+                        if not key or not AZURE_REGION_RE.match(region) or style not in AZURE_STYLES:
+                            raise ValueError()
+                        updated["azure_key"] = key
+                        updated["azure_region"] = region
+                        updated["azure_style"] = style
+                    save_config(updated)
+                    self.server.config = updated
                 self.send_response(303)
                 self.send_header("Location", "/")
                 self.send_header("Connection", "close")

@@ -133,7 +133,7 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
             put("sort_order", 0)
             put("created", System.currentTimeMillis())
         }
-        return writableDatabase.insert("groups", null, cv)
+        return writableDatabase.insertOrThrow("groups", null, cv)
     }
 
     fun updateGroupName(id: Long, name: String) {
@@ -173,6 +173,9 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
         val db = writableDatabase
         db.beginTransaction()
         try {
+            require(groupId == 0L || db.rawQuery("SELECT 1 FROM groups WHERE id=?", arrayOf(groupId.toString())).use { it.moveToFirst() }) {
+                "Destination group no longer exists"
+            }
             val cv = ContentValues().apply { put("group_id", groupId) }
             ids.forEach { db.update("books", cv, "id=?", arrayOf(it.toString())) }
             db.setTransactionSuccessful()
@@ -199,7 +202,7 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
             put("cover_path", b.coverPath)
             put("group_id", b.groupId)
         }
-        return writableDatabase.insert("books", null, cv)
+        return writableDatabase.insertOrThrow("books", null, cv)
     }
 
     /** 设置 / 清空自定义封面 */
@@ -317,7 +320,7 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
             put("source", ch.sourceName)
             put("volume", ch.volume)
         }
-        return writableDatabase.insert("chapters", null, cv)
+        return writableDatabase.insertOrThrow("chapters", null, cv)
     }
 
     fun chapterOf(bookId: Long, chapterId: Long): Chapter? = readableDatabase.rawQuery(
@@ -416,7 +419,7 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
             put("snippet", m.snippet)
             put("created", m.createdAt)
         }
-        return writableDatabase.insert("marks", null, cv)
+        return writableDatabase.insertOrThrow("marks", null, cv)
     }
 
     fun marksOf(bookId: Long, chapterIndex: Int = -1): List<Mark> {

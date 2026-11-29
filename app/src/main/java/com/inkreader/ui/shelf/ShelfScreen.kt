@@ -528,7 +528,7 @@ fun ShelfScreen(
                     onRemoveFromGroup = {
                         val ids = selected.toList()
                         selected.clear()
-                        scope.launch {
+                        lib.launchMutation(scope) {
                             container.repo.moveBooksToGroup(ids, 0L)
                             lib.refresh()
                             Toast.makeText(ctx, ctx.getString(R.string.shelf_removed_from_group), Toast.LENGTH_SHORT).show()
@@ -614,7 +614,7 @@ fun ShelfScreen(
             val ids = creatingFor
             creatingFor = emptyList()
             selected.clear()
-            scope.launch {
+            lib.launchMutation(scope) {
                 container.repo.createGroup(name, ids)
                 lib.refresh()
                 Toast.makeText(ctx, ctx.getString(R.string.shelf_group_created, name), Toast.LENGTH_SHORT).show()
@@ -638,7 +638,7 @@ fun ShelfScreen(
             showGroupPicker = false
             movingIds = emptyList()
             selected.clear()
-            scope.launch {
+            lib.launchMutation(scope) {
                 container.repo.moveBooksToGroup(ids, gid)
                 lib.refresh()
                 Toast.makeText(ctx, ctx.getString(R.string.shelf_moved_to_group), Toast.LENGTH_SHORT).show()

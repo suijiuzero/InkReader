@@ -35,7 +35,9 @@ object CoverCache {
     fun load(context: Context, name: String): ImageBitmap? {
         if (name.isBlank()) return null
         val f = File(File(context.filesDir, "covers"), name)
-        if (!f.isFile) return null
+        if (!f.isFile && !File(f.path + ".bak").isFile) return null
+        // Recover AtomicFile's last committed cover before checking or decoding its path.
+        if (runCatching { android.util.AtomicFile(f).openRead().close() }.isFailure) return null
         val key = f.absolutePath
         val mtime = f.lastModified()
         map[key]?.let { (t, bmp) -> if (t == mtime) return bmp }
@@ -43,7 +45,7 @@ object CoverCache {
             BitmapFactory.Options().let { bounds ->
                 bounds.inJustDecodeBounds = true
                 BitmapFactory.decodeFile(key, bounds)
-                val options = BitmapFactory.Options()
+                val options = BitmapFactory.Options().apply { inSampleSize = 1 }
                 while (bounds.outWidth / options.inSampleSize > 800 || bounds.outHeight / options.inSampleSize > 1200)
                     options.inSampleSize *= 2
                 BitmapFactory.decodeFile(key, options)?.asImageBitmap()

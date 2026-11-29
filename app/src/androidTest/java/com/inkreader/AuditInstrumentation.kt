@@ -211,6 +211,10 @@ class AuditInstrumentation : Instrumentation() {
                 finish(if (report.getInt("failed") == 0) -1 else 0, results)
                 return
             }
+            if (auditArguments?.getString("codeAudit") == "true") {
+                val report = CodeAuditChecks.run(this, isolated)
+                results.putString("stream", report.toString(2)); finish(if (report.getInt("failed") == 0) -1 else 0, results); return
+            }
             if (auditArguments?.getString("shelfHome") == "true") {
                 results.putString("stream", ShelfHomeChecks.run(this, isolated)); finish(-1, results); return
             }
@@ -261,8 +265,7 @@ class AuditInstrumentation : Instrumentation() {
                 val originalRich = "ikr1 ${body.length}\nK 0 0 0 ${body.length} \n"
                 repo.files.writeRich(chapter.fileName, originalRich)
                 repo.db.writableDatabase.execSQL("CREATE TRIGGER reject_split BEFORE INSERT ON chapters BEGIN SELECT RAISE(ABORT, 'injected split failure'); END")
-                try { repo.splitChapterAt(splitBook, chapter.id, 7, "second"); error("split must fail") }
-                catch (_: IllegalStateException) { }
+                check(runCatching { repo.splitChapterAt(splitBook, chapter.id, 7, "second") }.isFailure) { "split must fail" }
                 repo.db.writableDatabase.execSQL("DROP TRIGGER reject_split")
                 check(repo.chapters(splitBook).size == 1)
                 check(repo.chapterText(chapter) == body)

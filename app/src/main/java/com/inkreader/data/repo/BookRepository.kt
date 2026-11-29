@@ -925,33 +925,36 @@ class BookRepository(context: Context) {
 
     suspend fun createManualBook(title: String, author: String): Long = withContext(Dispatchers.IO) {
         val t = title.ifBlank { appContext.getString(R.string.repo_untitled_book) }
-        val id = db.insertBook(
-            Book(
-                title = t, author = author, sourceType = SourceType.MANUAL,
-                coverHue = hueFromString(t), createdAt = now()
-            )
-        )
         val fileName = files.newFileName()
-        files.write(fileName, "")
-        db.insertChapter(Chapter(bookId = id, indexInBook = 0, title = appContext.getString(R.string.repo_first_chapter), fileName = fileName))
-        db.updateBookStats(id, 1, 0)
-        id
+        try {
+            db.inTransaction {
+                val id = db.insertBook(Book(title = t, author = author, sourceType = SourceType.MANUAL,
+                    coverHue = hueFromString(t), createdAt = now()))
+                check(id > 0)
+                files.write(fileName, "")
+                check(db.insertChapter(Chapter(bookId = id, indexInBook = 0,
+                    title = appContext.getString(R.string.repo_first_chapter), fileName = fileName)) > 0)
+                db.updateBookStats(id, 1, 0)
+                id
+            }
+        } catch (error: Throwable) { files.deleteChapter(fileName); throw error }
     }
 
     suspend fun addEmptyChapter(bookId: Long, title: String): Long = bookWrite(bookId) {
-        val chapters = db.chaptersOf(bookId)
         val fileName = files.newFileName()
-        files.write(fileName, "")
-        val id = db.insertChapter(
-            Chapter(
-                bookId = bookId,
-                indexInBook = chapters.size,
-                title = title.ifBlank { appContext.getString(R.string.label_chapter_n, chapters.size + 1) },
-                fileName = fileName
-            )
-        )
-        refreshStats(bookId)
-        id
+        try {
+            db.inTransaction {
+                check(db.getBook(bookId) != null) { "Book no longer exists" }
+                val chapters = db.chaptersOf(bookId)
+                files.write(fileName, "")
+                val id = db.insertChapter(Chapter(bookId = bookId, indexInBook = chapters.size,
+                    title = title.ifBlank { appContext.getString(R.string.label_chapter_n, chapters.size + 1) },
+                    fileName = fileName))
+                check(id > 0)
+                refreshStats(bookId)
+                id
+            }
+        } catch (error: Throwable) { files.deleteChapter(fileName); throw error }
     }
 
     /**
@@ -1804,15 +1807,24 @@ class BookRepository(context: Context) {
     }
 
     suspend fun saveCover(bookId: Long, jpeg: ByteArray): String = bookWrite(bookId) {
-        val name = files.coverNameFor(bookId)
-        files.writeCover(name, jpeg)
-        db.updateBookCover(bookId, name)
+        val previous = db.getBook(bookId)?.coverPath ?: throw IOException("Book no longer exists")
+        // Write a new payload first; failed database updates must leave the old cover intact.
+        val name = "cover_${bookId}_${java.util.UUID.randomUUID()}.jpg"
+        try {
+            files.writeCover(name, jpeg)
+            db.updateBookCover(bookId, name)
+        } catch (error: Throwable) {
+            files.deleteCover(name)
+            throw error
+        }
+        files.deleteCover(previous)
         name
     }
 
     suspend fun clearCover(bookId: Long) = bookWrite(bookId) {
-        files.deleteCover(files.coverNameFor(bookId))
+        val previous = db.getBook(bookId)?.coverPath ?: return@bookWrite
         db.updateBookCover(bookId, "")
+        files.deleteCover(previous)
     }
 
     // ==================== 标记 ====================
@@ -1918,7 +1930,28 @@ class BookRepository(context: Context) {
             } catch (e: IOException) {
                 throw ParseException(ParseErrorCode.READ_FAILED, DocumentFormat.EPUB, e.message)
             }
-            val archive = java.util.zip.ZipFile(staged).also { zip = it }
+            fun parseOther(extension: String? = null): FileParse {
+                val actualName = extension?.let { name.substringBeforeLast('.') + "." + it } ?: name
+                val bytes = staged.inputStream().use { readBounded(it, MAX_IMPORT_BYTES, cancellation) }
+                val parsed = parseFile(bytes, actualName, options, diagnostics)
+                release()
+                return parsed
+            }
+            val signature = ByteArray(2).also { bytes -> staged.inputStream().use { it.read(bytes) } }
+            val archive = try { java.util.zip.ZipFile(staged).also { zip = it } }
+                catch (error: java.util.zip.ZipException) {
+                    // A damaged ZIP must stay rejected rather than bypass its missing central directory.
+                    if (signature[0] == 0x50.toByte() && signature[1] == 0x4b.toByte()) throw error
+                    return parseOther()
+                }
+            // The streaming EPUB path must retain content-based container detection.
+            val alternate = when {
+                archive.getEntry("word/document.xml") != null || archive.getEntry("word/document2.xml") != null -> "docx"
+                archive.getEntry("xl/workbook.xml") != null -> "xlsx"
+                archive.getEntry("ppt/presentation.xml") != null -> "pptx"
+                else -> null
+            }
+            if (alternate != null) return parseOther(alternate)
             val entries = com.inkreader.parse.EpubArchive.Reader(archive) { cancellation.ensureActive() }
             val doc = com.inkreader.parse.EpubParser().parse(entries, name)
             return parseDocument(doc, options).copy(release = ::release)

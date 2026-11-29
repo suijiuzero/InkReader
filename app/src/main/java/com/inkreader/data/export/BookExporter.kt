@@ -299,7 +299,7 @@ object BookExporter {
                 src.inputStream().use { input -> copy(input, out, checkActive) }
             }
             val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-            resolver.update(uri, done, null, null)
+            check(resolver.update(uri, done, null, null) == 1) { "Export publication failed" }
             return true
         } catch (e: CancellationException) { runCatching { resolver.delete(uri, null, null) }; throw e
         } catch (e: Exception) {

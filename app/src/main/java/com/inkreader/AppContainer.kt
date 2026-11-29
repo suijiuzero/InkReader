@@ -162,7 +162,7 @@ class LibraryStore(
     private var importJob: kotlinx.coroutines.Job? = null
     fun pauseImport() { importJob?.cancel() }
     fun resumeImport() { import(emptyList(), ImportMode.SEPARATE, null, resume = true) }
-    fun discardImport() { scope.launch { repo.discardIncompleteImport(); recoveryAvailable = false; refresh() } }
+    fun discardImport() { launchMutation { repo.discardIncompleteImport(); recoveryAvailable = false; refresh() } }
     var importStage by mutableStateOf("")
         private set
     var importFraction by mutableStateOf(0f)
@@ -311,8 +311,15 @@ class LibraryStore(
         importReport = emptyList()
     }
 
+    /** Expected storage failures must not escape to Android's uncaught exception handler. */
+    fun launchMutation(operationScope: CoroutineScope = scope, operation: suspend () -> Unit): Job = operationScope.launch {
+        try { operation() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { toast = appContext.getString(R.string.action_unknown_error) }
+    }
+
     fun createBook(title: String, author: String, onDone: (Long) -> Unit) {
-        scope.launch {
+        launchMutation {
             val id = repo.createManualBook(title, author)
             refresh()
             onDone(id)
@@ -320,7 +327,7 @@ class LibraryStore(
     }
 
     fun delete(bookId: Long) {
-        scope.launch {
+        launchMutation {
             repo.deleteBook(bookId)
             refresh()
             toast = appContext.getString(R.string.repo_deleted)
@@ -328,7 +335,7 @@ class LibraryStore(
     }
 
     fun rename(bookId: Long, title: String, author: String) {
-        scope.launch {
+        launchMutation {
             repo.updateBookMeta(bookId, title, author)
             refresh()
         }

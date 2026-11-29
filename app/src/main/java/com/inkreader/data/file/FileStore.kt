@@ -74,7 +74,7 @@ class FileStore(context: Context) {
 
     fun deleteCover(name: String) {
         if (name.isBlank()) return
-        runCatching { coverFile(name).delete() }
+        runCatching { AtomicFile(coverFile(name)).delete() }
     }
 
     fun write(name: String, text: String) {

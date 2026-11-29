@@ -16,8 +16,12 @@ $portFile = Join-Path $runtimeDir 'port'
 function Test-VoicePort([int]$p) {
     if ($p -le 0 -or $p -gt 65535) { return $false }
     try {
-        $null = Invoke-WebRequest -Uri "http://127.0.0.1:$p/" -UseBasicParsing -TimeoutSec 1
-        return $true
+        $configPath = Join-Path $runtimeDir 'config.json'
+        if (-not (Test-Path -LiteralPath $configPath)) { return $false }
+        $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+        if (-not $config.key -or -not $config.id) { return $false }
+        $health = Invoke-RestMethod -Uri "http://127.0.0.1:$p/v1/health" -Headers @{Authorization = "Bearer $($config.key)"} -TimeoutSec 1
+        return $health.service -ceq 'INKREADER_VOICE_V1' -and $health.id -ceq $config.id
     } catch {
         return $false
     }

@@ -3,6 +3,7 @@
 package com.inkreader.ui.shelf
 
 import android.widget.Toast
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -105,6 +106,13 @@ fun GroupScreen(
     var creatingMoveGroup by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var confirmDeleteBooks by remember { mutableStateOf(false) }
+
+    LaunchedEffect(lib.toast) {
+        lib.toast?.let {
+            Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show()
+            lib.consumeToast()
+        }
+    }
 
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -290,7 +298,7 @@ fun GroupScreen(
                         val ids = selected.toList()
                         editing = false
                         selected.clear()
-                        scope.launch {
+                        lib.launchMutation(scope) {
                             container.repo.moveBooksToGroup(ids, 0L)
                             lib.refresh()
                             Toast.makeText(ctx, ctx.getString(R.string.group_toast_removed), Toast.LENGTH_SHORT).show()
@@ -311,7 +319,7 @@ fun GroupScreen(
             onDismiss = { showRename = false }
         ) { name ->
             showRename = false
-            scope.launch {
+            lib.launchMutation(scope) {
                 container.repo.renameGroup(groupId, name)
                 lib.refresh()
             }
@@ -332,7 +340,7 @@ fun GroupScreen(
             showMovePicker = false
             editing = false
             selected.clear()
-            scope.launch {
+            lib.launchMutation(scope) {
                 container.repo.moveBooksToGroup(ids, target)
                 lib.refresh()
                 Toast.makeText(ctx, ctx.getString(R.string.group_toast_moved), Toast.LENGTH_SHORT).show()
@@ -375,7 +383,7 @@ fun GroupScreen(
             onDismiss = { showAdd = false }
         ) { ids ->
             showAdd = false
-            scope.launch {
+            lib.launchMutation(scope) {
                 container.repo.moveBooksToGroup(ids, groupId)
                 lib.refresh()
                 Toast.makeText(ctx, ctx.resources.getQuantityString(R.plurals.group_toast_added, ids.size, ids.size), Toast.LENGTH_SHORT).show()
@@ -426,7 +434,7 @@ fun GroupScreen(
             confirmButton = {
                 InkTextButton(stringResource(R.string.group_disband_button), color = dangerColor()) {
                     showDelete = false
-                    scope.launch {
+                    lib.launchMutation(scope) {
                         container.repo.deleteGroup(groupId)
                         lib.refresh()
                         onBack()
