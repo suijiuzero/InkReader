@@ -99,6 +99,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -169,6 +170,7 @@ fun ReaderScreen(
 ) {
     val scope = rememberCoroutineScope()
     val session = remember(bookId) { ReaderSession(container, bookId, scope) }
+    val imageGallery = remember(session) { ReaderImageGallery(session) }
     val tts by TtsBus.state.collectAsState()
     val ctx = LocalContext.current
 
@@ -240,7 +242,7 @@ fun ReaderScreen(
 
     // 音量键翻页：阅读器在前台、且工具栏是收起状态时才接管
     // 呼出顶栏/底栏说明用户正在「操作」，这时音量键应该照常调音量
-    val chromeNow = rememberUpdatedState(chrome || showToc || showSettings || showSearch || showTts || showAutoTurnSettings || selection != null)
+    val chromeNow = rememberUpdatedState(chrome || showToc || showSettings || showSearch || showTts || showAutoTurnSettings || selection != null || imageGallery.page != null)
     DisposableEffect(session) {
         container.readerKeyHandler = { code ->
             if (!session.prefs.volumeKeyTurn || chromeNow.value) {
@@ -371,6 +373,7 @@ fun ReaderScreen(
     }
 
     InkTheme(readerTheme = session.prefs.theme) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalReaderImageGallery provides imageGallery) {
         val p = LocalInkPalette.current
         val density = LocalDensity.current
         val measurer = rememberTextMeasurer()
@@ -407,7 +410,8 @@ fun ReaderScreen(
         // 这样点开/收起工具栏不会改变正文区尺寸、也就不会触发重新分页。
         val headBarHeight = ReaderHeadBarHeight
 
-        Box(Modifier.fillMaxSize().background(p.background).then(autoTurn.observeTouches())) {
+        Box(Modifier.fillMaxSize().background(p.background).then(autoTurn.observeTouches())
+            .then(if (imageGallery.page != null) Modifier.clearAndSetSemantics { } else Modifier)) {
             if (session.loading) {
                 InkLoading()
             } else if (session.book == null) {
@@ -821,6 +825,8 @@ fun ReaderScreen(
                 onRate = { r, pi -> com.inkreader.tts.TtsService.setVoice(ctx, r, pi) },
                 onSleep = { com.inkreader.tts.TtsService.setSleep(ctx, it) }
             )
+        }
+        ImageGalleryOverlay(imageGallery, session::imageFile)
         }
     }
 }
@@ -1543,7 +1549,8 @@ private fun PageContent(
                     onExtend = onExtend,
                     onHandleDrag = onHandleDrag,
                     onOpenLink = onOpenLink,
-                    imageFile = session::imageFile
+                    imageFile = session::imageFile,
+                    imageChapterIndex = entry.chapterIndex
                 )
                 // 段间距按「前一块想留的」和「后一块想要的」取大的；同一段被切开的两截之间不留
                 val nextPlaced = page.items.getOrNull(idx + 1)
@@ -1718,6 +1725,7 @@ private fun ScrollingBody(
                     onHandleDrag = if (item.chapterIndex == session.chapterIndex) onHandleDrag else { _, _ -> },
                     onOpenLink = onOpenLink,
                     imageFile = session::imageFile,
+                    imageChapterIndex = item.chapterIndex,
                     onLayout = { layouts[item.chapterIndex to item.block.start] = it },
                     onTextTop = { textTops[item.chapterIndex to item.block.start] = it }
                 )
@@ -1770,11 +1778,15 @@ private fun ParagraphText(
     onHandleDrag: (Int, Int) -> Unit,
     onOpenLink: (String) -> Unit,
     imageFile: ((String) -> java.io.File)? = null,
+    imageChapterIndex: Int = 0,
     onLayout: (TextLayoutResult) -> Unit = {},
     onTextTop: (Float) -> Unit = {}
 ) {
     if (block?.kind == RichKind.IMAGE) {
-        ReaderImageBlock(block.marker, placed.imageHeightPx, imageFile)
+        val gallery = LocalReaderImageGallery.current
+        ReaderImageBlock(block.marker, placed.imageHeightPx, imageFile) {
+            gallery?.open(imageChapterIndex, block.start, block.marker)
+        }
         return
     }
     val start = placed.start.coerceIn(0, text.length)

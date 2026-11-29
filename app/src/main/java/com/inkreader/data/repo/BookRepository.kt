@@ -1091,9 +1091,11 @@ class BookRepository(context: Context) {
 
     /** User-requested sorting preserves volume runs and slots without a recognized number. */
     suspend fun sortChaptersByTitle(bookId: Long): ChapterSortResult = bookWrite(bookId) {
-        val chapters = db.chaptersOf(bookId)
+        val chapters = db.chaptersOf(bookId).map {
+            it.copy(volume = ChapterSplitter.storedVolumeForChapter(it.title, it.volume, it.sourceName))
+        }
         val order = chapters.map { it.id }.toMutableList()
-        val numbers = chapters.map { ChapterSplitter.chapterOrderFromTitle(it.title) }
+        val numbers = chapters.map { ChapterSplitter.chapterSortNumber(it.title) }
         var sortable = false
         var start = 0
         while (start < chapters.size) {
@@ -1102,11 +1104,12 @@ class BookRepository(context: Context) {
             while (end < chapters.size && chapters[end].volume == volume) end++
             val slots = (start until end).filter { numbers[it] != null }
             if (slots.size >= 2) {
-                if (volume.isBlank() && ChapterSplitter.hasChapterNumberReset(
-                        numbers.subList(start, end), inferFromUnrepeatedLowNumber = false
-                    )) return@bookWrite ChapterSortResult.AMBIGUOUS_NUMBERING
+                if (volume.isBlank() && ChapterSplitter.hasRepeatedChapterNumbers(numbers.subList(start, end)))
+                    return@bookWrite ChapterSortResult.AMBIGUOUS_NUMBERING
                 sortable = true
-                val ranked = slots.sortedBy { numbers[it] }
+                val ranked = slots.sortedWith { first, second ->
+                    ChapterSplitter.compareChapterNumbers(numbers[first]!!, numbers[second]!!)
+                }
                 slots.forEachIndexed { index, slot -> order[slot] = chapters[ranked[index]].id }
             }
             start = end

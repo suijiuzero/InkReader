@@ -23,7 +23,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 object DocumentImageChecks {
-    data class Result(val docxBook: Long, val report: JSONObject)
+    data class Result(val docxBook: Long, val galleryBook: Long, val report: JSONObject)
     suspend fun run(runner: Instrumentation, context: Context, repo: BookRepository): Result {
         DocumentParsers.init(context)
         val passed = ArrayList<String>()
@@ -155,7 +155,30 @@ object DocumentImageChecks {
         check(numberedChapters.map { repo.chapterText(it) } == hierarchy.indices.map { "Chapter body $it." })
         repo.deleteBook(target)
         passed += "EPUB append preserves parent and dotted subsection titles in a single spine document"
+        val galleryBitmap = android.graphics.BitmapFactory.decodeByteArray(picture, 0, picture.size)
+        val tallBitmap = Bitmap.createScaledBitmap(galleryBitmap, 320, 480, true)
+        val galleryPicture = ByteArrayOutputStream().also { tallBitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        galleryBitmap.recycle()
+        tallBitmap.recycle()
+        val gallery = zipFile("Gallery.epub", linkedMapOf(
+            "META-INF/container.xml" to xml("<container><rootfiles><rootfile full-path=\"book.opf\"/></rootfiles></container>"),
+            "book.opf" to xml("<package><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Image gallery</dc:title></metadata><manifest>" +
+                (0..2).joinToString("") { "<item id=\"c$it\" href=\"c$it.xhtml\" media-type=\"application/xhtml+xml\"/>" } +
+                "</manifest><spine>" + (0..2).joinToString("") { "<itemref idref=\"c$it\"/>" } + "</spine></package>"),
+            "c0.xhtml" to xml("<html><body><h1>第一幕 图册</h1>" + (1..14).joinToString("") {
+                "<p>Image $it begins here.</p><img src=\"picture.png\"/>"
+            } + "</body></html>"),
+            "c1.xhtml" to xml("<html><body><h1>第1.5幕 无图</h1><p>Chapter without illustrations.</p></body></html>"),
+            "c2.xhtml" to xml("<html><body><h1>第二幕 图册</h1>" + (1..8).joinToString("") {
+                "<p>Next image $it begins here.</p><img src=\"picture.png\"/>"
+            } + "</body></html>"),
+            "picture.png" to galleryPicture
+        ))
+        val galleryResult = repo.importResumable(listOf(Uri.fromFile(gallery)), ImportMode.SEPARATE, null,
+            SplitOptions(cleanWatermark = false), ImportOrder.AUTO) { _, _ -> }
+        check(galleryResult.failed.isEmpty() && galleryResult.bookIds.size == 1)
         val restored = repo.books(ShelfSort.ADDED).first { it.title == "Image DOCX" }.id
-        return Result(restored, JSONObject().put("passed", true).put("checks", org.json.JSONArray(passed)).put("storedAssets", imageKeys.size))
+        return Result(restored, galleryResult.bookIds.single(),
+            JSONObject().put("passed", true).put("checks", org.json.JSONArray(passed)).put("storedAssets", imageKeys.size))
     }
 }

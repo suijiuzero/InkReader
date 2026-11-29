@@ -1752,6 +1752,35 @@ object ChapterSplitter {
      */
     fun chapterOrderFromTitle(title: String): Int? = orderOf(title, CH_MARKS)
 
+    private val numberedSortTitle = Regex("^第\\s*($SPACED_CN_NUMBER)((?:\\.[0-9]{1,6}){0,5})\\s*[$CH_MARKS]")
+
+    /** Compare integer components, so 1.5 precedes 1.10 and both precede 2. */
+    internal fun chapterSortNumber(title: String): List<Int>? {
+        val normalized = headingText(title)
+        val match = numberedSortTitle.find(normalized)
+        if (match != null) {
+            val first = parseNumberToken(match.groupValues[1]) ?: return null
+            val children = match.groupValues[2].removePrefix(".")
+                .takeIf { it.isNotEmpty() }?.split('.')?.map { it.toInt() }.orEmpty()
+            return listOf(first) + children
+        }
+        return hierarchicalNumber(title) ?: chapterOrderFromTitle(title)?.let { listOf(it) }
+    }
+
+    internal fun compareChapterNumbers(first: List<Int>, second: List<Int>): Int = compareHierarchy(first, second)
+
+    internal fun hasRepeatedChapterNumbers(numbers: List<List<Int>?>): Boolean {
+        val seen = HashSet<List<Int>>()
+        var maximum: List<Int>? = null
+        for (number in numbers.filterNotNull()) {
+            if (number.first() < 0 || number.first() >= ORDER_BACK_MATTER) continue
+            if (maximum != null && compareHierarchy(number, maximum) < 0 && number in seen) return true
+            seen += number
+            if (maximum == null || compareHierarchy(number, maximum) > 0) maximum = number
+        }
+        return false
+    }
+
     /**
      * 检测「分卷重新计号」：第一卷是 `第一 ~ 二十章`，第二卷又从 `第一章` 重新开始。
      *

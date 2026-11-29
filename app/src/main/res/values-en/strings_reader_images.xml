@@ -3,4 +3,7 @@
     <string name="reader_image_unavailable">Image unavailable</string>
     <string name="reader_image_close">Close</string>
     <string name="reader_image_loading">Loading image…</string>
+    <string name="reader_image_counter">Chapter %1$d/%2$d</string>
+    <string name="reader_image_save">Save image</string>
+    <string name="reader_image_saved">Image saved</string>
 </resources>

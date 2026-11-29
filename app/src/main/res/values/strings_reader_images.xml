@@ -3,4 +3,7 @@
     <string name="reader_image_unavailable">图片暂时无法显示</string>
     <string name="reader_image_close">关闭</string>
     <string name="reader_image_loading">正在载入图片…</string>
+    <string name="reader_image_counter">本章 %1$d/%2$d</string>
+    <string name="reader_image_save">保存图片</string>
+    <string name="reader_image_saved">图片已保存</string>
 </resources>

@@ -15,6 +15,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import com.inkreader.data.model.PageMode
 import com.inkreader.data.model.PageAnimation
+import com.inkreader.data.model.ShelfSort
+import com.inkreader.data.model.ShelfView
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -51,7 +53,13 @@ object ImageReaderChecks {
         fun find(text: String) = visible().firstOrNull { it.text?.toString() == text || it.contentDescription?.toString() == text }
         fun await(message: String, condition: () -> Boolean) {
             val deadline = SystemClock.elapsedRealtime() + 25000
-            while (!condition()) { check(SystemClock.elapsedRealtime() < deadline) { message }; Thread.sleep(100) }
+            while (!condition()) {
+                check(SystemClock.elapsedRealtime() < deadline) {
+                    "$message; shelfCount=${container.library.books.size}, loading=${container.library.loading}, " +
+                        "window=${runner.uiAutomation.rootInActiveWindow?.packageName}"
+                }
+                Thread.sleep(100)
+            }
         }
         fun click(text: String) {
             await("Image UI target absent: $text") {
@@ -88,9 +96,10 @@ object ImageReaderChecks {
             event(MotionEvent.ACTION_UP, 250f, 1)
             Thread.sleep(500)
         }
-        fun swipe(forward: Boolean) {
+        // Use physical directions explicitly: gallery swipes right to advance, left to go back.
+        fun swipeLeft(left: Boolean) {
             val metrics = activity.resources.displayMetrics; val width = metrics.widthPixels.toFloat(); val y = metrics.heightPixels * .7f
-            val start = if (forward) width * .85f else width * .15f; val end = width - start
+            val start = if (left) width * .85f else width * .15f; val end = width - start
             val began = SystemClock.uptimeMillis()
             fun event(action: Int, x: Float) {
                 val e = MotionEvent.obtain(began, SystemClock.uptimeMillis(), action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
@@ -104,7 +113,12 @@ object ImageReaderChecks {
             val data = runBlocking { DocumentImageChecks.run(runner, context, container.repo) }
             runner.runOnMainSync {
                 container.prefs.save(container.prefs.load().copy(pageMode = PageMode.PAGE, pageAnimation = PageAnimation.SLIDE))
-                container.library.refresh(); activity.setContent { InkRoot(container) }
+                container.library.applySort(ShelfSort.TITLE)
+                container.library.applyView(ShelfView.LIST)
+                container.library.refresh()
+                activity.setContent {
+                    androidx.compose.runtime.key(container) { InkRoot(container) }
+                }
             }
             await("Image book absent from shelf") { find("Image DOCX") != null }
             click("Image DOCX")
@@ -112,7 +126,7 @@ object ImageReaderChecks {
             await("Reader image did not render") { find(image) != null }
             Thread.sleep(500); capture("page").recycle()
             click(image)
-            val close = context.getString(R.string.reader_image_close)
+            val close = context.getString(R.string.action_back)
             await("Fullscreen image did not open") { find(close) != null }
             Thread.sleep(500)
             val before = capture("fullscreen"); val beforeHash = centerHash(before); before.recycle()
@@ -120,9 +134,9 @@ object ImageReaderChecks {
             val after = capture("zoomed"); check(centerHash(after) != beforeHash) { "Pinch did not change visible image pixels" }; after.recycle()
             click(close)
             await("Reader did not return from image") { find(close) == null && find(image) != null }
-            swipe(true)
+            swipeLeft(true)
             await("Paged image did not leave on next page") { find(image) == null }
-            swipe(false)
+            swipeLeft(false)
             await("Image missing on previous page") { find(image) != null }
             runner.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
             await("Reader did not return to shelf") { find("Image DOCX") != null }
@@ -146,7 +160,115 @@ object ImageReaderChecks {
                 click(image); await("PDF image did not expand") { find(close) != null }
                 click(close); await("PDF image did not close") { find(close) == null }
             }
-            return data.report.put("readerUi", org.json.JSONArray(listOf("page rendering", "fullscreen open/close", "pinch changes image pixels", "forward/back page gestures", "scroll rendering", "PDF picture and scanned-page reader/fullscreen")))
+            fun counter(index: Int, total: Int) = context.getString(R.string.reader_image_counter, index, total)
+            fun reader(): com.inkreader.ui.reader.ReaderSession? {
+                val handler = container.readerKeyHandler ?: return null
+                val field = handler.javaClass.declaredFields.firstOrNull {
+                    it.type == com.inkreader.ui.reader.ReaderSession::class.java
+                } ?: return null
+                return field.apply { isAccessible = true }.get(handler) as? com.inkreader.ui.reader.ReaderSession
+            }
+            val galleryChapters = runBlocking { container.repo.chapters(data.galleryBook) }
+            val imageOffsets = runBlocking {
+                galleryChapters.map { chapter ->
+                    val text = container.repo.chapterText(chapter)
+                    container.repo.chapterRich(chapter, text.length)?.blocks.orEmpty()
+                        .filter { it.kind == com.inkreader.parse.RichKind.IMAGE }.map { it.start }
+                }
+            }
+            fun located(chapter: Int, index: Int): Boolean {
+                var result = false
+                runner.runOnMainSync {
+                    val session = reader()
+                    if (session != null && session.chapterIndex == chapter && !session.changingChapter) {
+                        val offset = imageOffsets[chapter][index]
+                        result = if (session.prefs.pageMode == PageMode.SCROLL)
+                            kotlin.math.abs(session.scrollOffset - offset) < 100
+                        else session.pages.getOrNull(session.pageIndex)?.items?.any { it.start == offset } == true
+                    }
+                }
+                return result
+            }
+            for (mode in listOf(PageMode.PAGE, PageMode.SCROLL)) {
+                runner.runOnMainSync {
+                    container.prefs.save(container.prefs.load().copy(pageMode = mode))
+                    activity.setContent {
+                        androidx.compose.runtime.key(mode) {
+                            com.inkreader.ui.theme.InkTheme {
+                                com.inkreader.ui.reader.ReaderScreen(container, data.galleryBook, 0, 0,
+                                    {}, { _, _ -> }, { _, _ -> }, {}, {})
+                            }
+                        }
+                    }
+                }
+                await("Gallery reader did not load") { find(image) != null }
+                click(image)
+                await("Per-chapter image count missing") { find(counter(1, 14)) != null }
+                if (mode == PageMode.PAGE && android.os.Build.VERSION.SDK_INT >= 29) {
+                    fun savedImages(): Set<Long> {
+                        val ids = HashSet<Long>()
+                        context.contentResolver.query(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                            arrayOf(android.provider.MediaStore.Images.Media._ID),
+                            android.provider.MediaStore.Images.Media.DISPLAY_NAME + " LIKE ?",
+                            arrayOf("InkReader-%"), null)?.use { cursor ->
+                            while (cursor.moveToNext()) ids += cursor.getLong(0)
+                        }
+                        return ids
+                    }
+                    val beforeSave = savedImages()
+                    click(context.getString(R.string.reader_image_save))
+                    var created = emptySet<Long>()
+                    await("Image did not save to the media library") {
+                        created = savedImages() - beforeSave
+                        created.isNotEmpty()
+                    }
+                    check(created.size == 1)
+                    val uri = android.content.ContentUris.withAppendedId(
+                        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, created.single())
+                    try {
+                        val bytes = context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                        val firstText = runBlocking { container.repo.chapterText(galleryChapters.first()) }
+                        val rich = runBlocking { container.repo.chapterRich(galleryChapters.first(), firstText.length) }
+                        val marker = rich!!.blocks.first { it.kind == com.inkreader.parse.RichKind.IMAGE }.marker
+                        check(com.inkreader.parse.DocumentImages.hash(bytes) ==
+                            com.inkreader.parse.DocumentImages.reference(marker)!!.key)
+                    } finally {
+                        context.contentResolver.delete(uri, null, null)
+                    }
+                    val fullscreen = capture("gallery-fullscreen")
+                    check(fullscreen.getPixel(fullscreen.width / 2, 5) == android.graphics.Color.BLACK &&
+                        fullscreen.getPixel(fullscreen.width / 2, fullscreen.height - 5) == android.graphics.Color.BLACK
+                    ) { "Fullscreen image viewer leaves a system-bar or dimmed-page margin" }
+                    fullscreen.recycle()
+                }
+                swipeLeft(true)
+                check(find(counter(1, 14)) != null) { "First book image must block previous navigation" }
+                repeat(3) { swipeLeft(false) }
+                await("Right swipes did not reach fourth image") { find(counter(4, 14)) != null }
+                click(close)
+                await("Gallery exit did not locate the fourth image in $mode") { located(0, 3) }
+                if (mode == PageMode.PAGE) {
+                    click(image)
+                    await("Image reopen lost its position") { find(counter(4, 14)) != null }
+                    repeat(10) { swipeLeft(false) }
+                    await("Last image of chapter missing") { find(counter(14, 14)) != null }
+                    swipeLeft(false)
+                    await("Next chapter images missing") { find(counter(1, 8)) != null }
+                    swipeLeft(true)
+                    await("Previous chapter last image missing") { find(counter(14, 14)) != null }
+                    swipeLeft(false)
+                    await("Next chapter image did not reopen") { find(counter(1, 8)) != null }
+                    repeat(7) { swipeLeft(false) }
+                    swipeLeft(false)
+                    check(find(counter(8, 8)) != null) { "Final book image must block next navigation" }
+                    click(close)
+                    await("Cross-chapter exit lost the image anchor") { located(2, 7) }
+                }
+            }
+            capture("gallery-exit").recycle()
+            return data.report.put("readerUi", org.json.JSONArray(listOf("page rendering", "fullscreen open/close", "pinch changes image pixels", "forward/back page gestures", "scroll rendering", "PDF picture and scanned-page reader/fullscreen",
+                "gallery 1/14 to 4/14, both book edges, reversible cross-chapter navigation, image anchors in page and scroll modes",
+                "image save keeps original bytes")))
         } finally {
             runner.runOnMainSync { activity.setContent { InkRoot() }; container.scope.cancel() }
             runner.waitForIdleSync(); container.repo.db.close()

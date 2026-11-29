@@ -18,6 +18,16 @@ import org.junit.Test
  *  · 切分档位（STRICT_CHAP / NUMBERED / FIXED_SIZE / CUSTOM）
  */
 class ChapterSplitterTest {
+    @Test
+    fun explicitChapterSortingUsesAllNumericComponents() {
+        val titles = listOf("第二幕 远行", "第１．５幕：后日谈", "第一幕 启程", "第1.10幕 归途", "第十幕 终点")
+        val sorted = titles.sortedWith { a, b ->
+            ChapterSplitter.compareChapterNumbers(ChapterSplitter.chapterSortNumber(a)!!, ChapterSplitter.chapterSortNumber(b)!!)
+        }
+        assertEquals(listOf(titles[2], titles[1], titles[3], titles[0], titles[4]), sorted)
+        assertFalse(ChapterSplitter.hasRepeatedChapterNumbers(titles.map { ChapterSplitter.chapterSortNumber(it) }))
+        assertTrue(ChapterSplitter.hasRepeatedChapterNumbers(listOf("第一章", "第十章", "第一章").map { ChapterSplitter.chapterSortNumber(it) }))
+    }
 
     private val body = "正文".repeat(30)
     private val longBody = "正文".repeat(200)

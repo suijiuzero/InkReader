@@ -72,6 +72,9 @@ class AuditInstrumentation : Instrumentation() {
         }
         try {
             if (auditArguments?.getString("epubAudit") == "true") {
+                startActivitySync(Intent(targetContext, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                })
                 val source = File(targetContext.cacheDir, "epub-audit-input.epub")
                 val chapterCount = checkNotNull(auditArguments?.getString("chapterCount")).toInt()
                 val imageCount = checkNotNull(auditArguments?.getString("imageCount")).toInt()
@@ -116,6 +119,10 @@ class AuditInstrumentation : Instrumentation() {
                         val upgraded = repo.chapters(result.bookIds.single())
                         check(upgraded == chapters) { "Existing EPUB act volumes were not normalized" }
                         check(repo.db.chaptersOf(result.bookIds.single()).count { it.volume.isNotBlank() } == legacy.size)
+                        check(repo.sortChaptersByTitle(result.bookIds.single()) == BookRepository.ChapterSortResult.ALREADY_SORTED)
+                        repo.reorderChapters(result.bookIds.single(), listOf(chapters.first().id) + chapters.drop(1).reversed().map { it.id })
+                        check(repo.sortChaptersByTitle(result.bookIds.single()) == BookRepository.ChapterSortResult.SORTED)
+                        check(repo.chapters(result.bookIds.single()) == chapters)
                         "PASS EPUB preview, $chapterCount chapter titles, $imageCount image references, flat act hierarchy, legacy compatibility, and archive cleanup"
                     } finally {
                         repo.db.close()
