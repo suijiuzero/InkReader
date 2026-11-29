@@ -3,7 +3,7 @@ import json
 import threading
 import unittest
 
-from bridge import BridgeServer, private_peer, speech_language
+from bridge import BridgeServer, build_azure_ssml, private_peer, speech_language
 
 
 class FakeWorker:
@@ -12,6 +12,12 @@ class FakeWorker:
     def synthesize(self, text, rate, pitch, language="auto", model="auto"):
         self.language = language
         self.model = model
+        return b"RIFF" + bytes(4) + b"WAVE" + bytes(40)
+
+
+class FakeCloud:
+    def synthesize(self, text, rate, pitch, language, key, region, style=""):
+        self.called = (text, rate, pitch, language, key, region, style)
         return b"RIFF" + bytes(4) + b"WAVE" + bytes(40)
 
 
@@ -84,6 +90,51 @@ class BridgeTest(unittest.TestCase):
     def test_invalid_model_is_rejected(self):
         for model in ('other', 'Local-Xiaoxiao', [], {}, None):
             self.assertEqual(self.request('/v1/speak', json.dumps(dict(text='hello', model=model)))[0], 400)
+
+    def test_cloud_xiaoxiao_routing_and_ssml(self):
+        cloud = FakeCloud()
+        cfg = {"key": "0123456789ABCDEF", "id": "b" * 32}
+        srv = BridgeServer(("127.0.0.1", 0), cfg, FakeWorker(), cloud=cloud)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            def req(method, path, body=None, host="127.0.0.1"):
+                c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+                try:
+                    c.request(method, path, body=body,
+                              headers={"Authorization": "Bearer 0123456789ABCDEF", "Host": f"{host}:{srv.server_port}"})
+                    r = c.getresponse()
+                    return r.status, r.read()
+                finally:
+                    c.close()
+
+            st, bd = req("GET", "/v1/health")
+            self.assertEqual(st, 200)
+            self.assertNotIn("xiaoxiao_cloud", json.loads(bd)["models"])
+            self.assertEqual(req("POST", "/v1/speak", json.dumps({"text": "你好", "model": "xiaoxiao_cloud"}))[0], 503)
+
+            # Reject non-local Host for configuration console
+            self.assertEqual(req("POST", "/local/azure", "azure_key=k&azure_region=eastasia", host="192.168.1.5")[0], 403)
+
+            cfg["azure_key"] = "test-key-1234"
+            cfg["azure_region"] = "eastasia"
+            cfg["azure_style"] = "chat"
+            st, bd = req("GET", "/v1/health")
+            self.assertEqual(st, 200)
+            self.assertIn("xiaoxiao_cloud", json.loads(bd)["models"])
+
+            st, audio = req("POST", "/v1/speak", json.dumps({"text": "云端晓晓测试", "rate": 1.2, "model": "xiaoxiao_cloud"}))
+            self.assertEqual(st, 200)
+            self.assertTrue(audio.startswith(b"RIFF"))
+            self.assertEqual(cloud.called, ("云端晓晓测试", 1.2, 1.0, "zh-CN", "test-key-1234", "eastasia", "chat"))
+
+            ssml = build_azure_ssml("A & B <test>", 1.2, 1.0, "zh-CN", "chat")
+            self.assertIn("zh-CN-XiaoxiaoNeural", ssml)
+            self.assertIn("style='chat'", ssml)
+            self.assertIn("A &amp; B &lt;test&gt;", ssml)
+            self.assertIn("rate='+20%'", ssml)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

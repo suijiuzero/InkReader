@@ -75,8 +75,11 @@ fun VoiceModelDialog(
                     ) {
                         Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
                             .background(if (isSelected) p.surface else p.accentSoft), contentAlignment = Alignment.Center) {
-                            Text(if (model == ComputerVoiceModel.AUTO) "A" else model.title.take(1),
-                                style = InkType.Title, color = p.accent)
+                            Text(when (model) {
+                                ComputerVoiceModel.AUTO -> "A"
+                                ComputerVoiceModel.XIAOXIAO_CLOUD -> "云"
+                                else -> model.title.take(1)
+                            }, style = InkType.Title, color = p.accent)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -88,6 +91,7 @@ fun VoiceModelDialog(
                             Text(when (model) {
                                 ComputerVoiceModel.AUTO -> "随文字语言切换声音"
                                 ComputerVoiceModel.XIAOXIAO -> "温柔女声 · 中文 / 英语"
+                                ComputerVoiceModel.XIAOXIAO_CLOUD -> "Azure 云端神经女声 · 中文 / 英语"
                                 ComputerVoiceModel.NANAMI -> "自然女声 · 日语"
                             }, style = InkType.Caption, color = p.textSecondary)
                         }
@@ -101,6 +105,7 @@ fun VoiceModelDialog(
                     Text(when (draft) {
                         ComputerVoiceModel.AUTO -> "自动识别章节语言。中文、英文使用晓晓，日语优先使用七海。"
                         ComputerVoiceModel.XIAOXIAO -> "固定使用晓晓，适合中文和英文。日文读音可能不完整，建议改用七海或自动。"
+                        ComputerVoiceModel.XIAOXIAO_CLOUD -> "使用电脑端配置的官方 Azure Speech API 朗读，需电脑保持联网；未在电脑网页配置密钥时不可用。"
                         ComputerVoiceModel.NANAMI -> "固定使用七海，适合日语。中文、英文可能不自然，请先在电脑上安装七海音色。"
                     }, style = InkType.Caption.copy(lineHeight = 19.sp), color = p.textSecondary)
                 }

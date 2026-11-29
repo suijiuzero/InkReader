@@ -12,15 +12,22 @@ import secrets
 import socket
 import subprocess
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from xml.sax.saxutils import escape as xml_escape
 
 ROOT = Path(__file__).resolve().parent
 HTTP_PORT = 37262
+FALLBACK_PORTS = (37262, 18762, 28762, 8762, 0)
 DISCOVERY_PORT = 37261
 MARKER = "INKREADER_VOICE_V1"
 MAX_TEXT = 1200
 LANGUAGES = ("auto", "zh-CN", "en-US", "ja-JP")
-MODELS = ("auto", "xiaoxiao", "nanami")
+MODELS = ("auto", "xiaoxiao", "nanami", "xiaoxiao_cloud")
+AZURE_REGION_RE = re.compile(r"^[a-z0-9-]{2,32}$")
+AZURE_STYLES = ("", "chat", "affectionate", "calm", "gentle", "poetry-reading", "narration-relaxed")
 KANA = re.compile(r"[\u3041-\u3096\u309d\u309e\u30a1-\u30fa\u30fd\u30fe\uff66-\uff9d]")
 
 
@@ -49,6 +56,63 @@ def load_config():
     with path.open("x", encoding="utf-8") as stream:
         json.dump(config, stream)
     return config
+
+
+def save_config(config):
+    folder = ROOT / ".runtime"
+    folder.mkdir(exist_ok=True)
+    path = folder / "config.json"
+    tmp = folder / "config.json.tmp"
+    tmp.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def azure_credentials(config):
+    key = (config.get("azure_key") or os.environ.get("AZURE_SPEECH_KEY") or "").strip()
+    region = (config.get("azure_region") or os.environ.get("AZURE_SPEECH_REGION") or "").strip().lower()
+    style = (config.get("azure_style") or "").strip()
+    if style not in AZURE_STYLES:
+        style = ""
+    if not key or not AZURE_REGION_RE.match(region):
+        return None
+    return key, region, style
+
+
+def build_azure_ssml(text, rate, pitch, language="zh-CN", style=""):
+    rate_pct = int(round((max(0.5, min(2.5, float(rate))) - 1.0) * 100))
+    pitch_pct = int(round((max(0.5, min(2.0, float(pitch))) - 1.0) * 50))
+    prosody = (f"<prosody rate='{rate_pct:+d}%' pitch='{pitch_pct:+d}%'>"
+               f"{xml_escape(text)}</prosody>")
+    inner = (f"<mstts:express-as style='{xml_escape(style)}'>{prosody}</mstts:express-as>"
+             if style in AZURE_STYLES and style else prosody)
+    lang = language if language in ("zh-CN", "en-US", "ja-JP") else "zh-CN"
+    return ("<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
+            "xmlns:mstts='https://www.w3.org/2001/mstts' "
+            f"xml:lang='{lang}'>"
+            "<voice name='zh-CN-XiaoxiaoNeural'>"
+            f"{inner}</voice></speak>")
+
+
+class AzureCloudSynthesizer:
+    def synthesize(self, text, rate, pitch, language, key, region, style=""):
+        if not AZURE_REGION_RE.match(region) or not key:
+            raise ValueError("无效的 Azure Speech 配置")
+        ssml = build_azure_ssml(text, rate, pitch, language, style).encode("utf-8")
+        url = f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
+        req = urllib.request.Request(
+            url, data=ssml, method="POST",
+            headers={
+                "Ocp-Apim-Subscription-Key": key,
+                "Content-Type": "application/ssml+xml",
+                "X-Microsoft-OutputFormat": "riff-24khz-16bit-mono-pcm",
+                "User-Agent": "InkReaderVoiceBridge/1",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            audio = resp.read(12_000_001)
+        if not 44 < len(audio) <= 12_000_000 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+            raise ValueError("无效云端音频")
+        return audio
 
 
 class SapiWorker:
@@ -113,9 +177,10 @@ class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 8
 
-    def __init__(self, address, config, worker):
+    def __init__(self, address, config, worker, cloud=None):
         self.config = config
         self.worker = worker
+        self.cloud = cloud or AzureCloudSynthesizer()
         self.slots = threading.BoundedSemaphore(8)
         super().__init__(address, Handler)
 
@@ -161,27 +226,93 @@ class Handler(BaseHTTPRequestHandler):
         return private_peer(self.client_address[0]) and hmac.compare_digest(
             self.headers.get("Authorization", ""), "Bearer " + self.server.config["key"])
 
+    def is_local_console(self):
+        host = self.headers.get("Host", "").split(":")[0]
+        return ipaddress.ip_address(self.client_address[0]).is_loopback and host in ("127.0.0.1", "localhost")
+
+    def available_models(self):
+        models = list(getattr(self.server.worker, "models", ["auto"]))
+        if azure_credentials(self.server.config) and "xiaoxiao_cloud" not in models:
+            models.append("xiaoxiao_cloud")
+        return models
+
     def do_GET(self):
-        if self.path == "/" and ipaddress.ip_address(self.client_address[0]).is_loopback and self.headers.get("Host", "") in ("127.0.0.1:37262", "localhost:37262"):
+        if self.path == "/" and self.is_local_console():
             key = self.server.config["key"]
+            creds = azure_credentials(self.server.config)
+            az_status = f"已配置（区域：{xml_escape(creds[1])}，尾号 ****{xml_escape(creds[0][-4:])}）" if creds else "未配置"
+            cur_region = xml_escape((self.server.config.get("azure_region") or "").strip())
+            cur_style = (self.server.config.get("azure_style") or "").strip()
+            options = "".join(
+                f"<option value='{s}'{' selected' if s == cur_style else ''}>{s or '默认标准'}</option>"
+                for s in AZURE_STYLES
+            )
             html = ("<!doctype html><meta charset=utf-8><title>墨阅 · 电脑晓晓</title>"
-                    "<style>body{max-width:680px;margin:70px auto;padding:24px;background:#f8f5ef;"
-                    "color:#302e29;font:18px/1.8 system-ui}code{font-size:28px;letter-spacing:3px}"
+                    "<style>body{max-width:680px;margin:50px auto;padding:24px;background:#f8f5ef;"
+                    "color:#302e29;font:17px/1.8 system-ui}code{font-size:28px;letter-spacing:3px}"
+                    ".card{margin-top:28px;padding:18px;border:1px solid #ddd6c9;border-radius:12px;background:#fff}"
+                    "label{display:block;margin:10px 0 4px;font-size:14px;color:#5f5a50}"
+                    "input,select{width:100%;box-sizing:border-box;padding:8px 10px;font-size:15px}"
+                    "button{margin-top:14px;padding:8px 18px;font-size:15px;cursor:pointer}"
                     "</style><h1>墨阅 · 电脑晓晓</h1><p>电脑语音服务已启动。</p>"
                     f"<p>配对码：<br><code>{key}</code></p>"
                     "<p>手机与电脑连接同一个 Wi-Fi，在墨阅的听书面板里选择「连接电脑晓晓」，"
                     "输入上面的配对码。以后听书会自动连接，电脑不在线时使用手机语音。</p>"
                     "<p>若自动查找失败，可填电脑的局域网 IPv4 地址。电脑需保持唤醒；"
-                    "仅在可信的家庭局域网使用。文字只发送给配对电脑，语音临时文件播放后删除。</p>")
+                    "仅在可信的家庭局域网使用。文字只发送给配对电脑，语音临时文件播放后删除。</p>"
+                    "<div class='card'><h2>晓晓 (云端) · Azure Speech API</h2>"
+                    f"<p>当前状态：<b>{az_status}</b></p>"
+                    "<form method='post' action='/local/azure'>"
+                    "<label>Azure Speech Key（留空且点清除可移除，不回显旧密钥）</label>"
+                    "<input type='password' name='azure_key' autocomplete='off' placeholder='输入 Azure Speech Key'>"
+                    "<label>区域 Region（如 eastasia / southeastasia / eastus）</label>"
+                    f"<input type='text' name='azure_region' value='{cur_region}' placeholder='eastasia'>"
+                    "<label>朗读风格（可选）</label>"
+                    f"<select name='azure_style'>{options}</select>"
+                    "<button type='submit' name='action' value='save'>保存云端配置</button> "
+                    "<button type='submit' name='action' value='clear'>清除云端配置</button>"
+                    "</form></div>")
             self.reply(200, html.encode("utf-8"), "text/html; charset=utf-8")
         elif self.path == "/v1/health" and self.authorized():
             self.reply(200, {"service": MARKER, "id": self.server.config["id"], "voice": "电脑语音",
                              "languages": getattr(self.server.worker, "languages", ["zh-CN", "en-US"]),
-                             "models": getattr(self.server.worker, "models", ["auto"])})
+                             "models": self.available_models()})
         else:
             self.reply(403, {"error": "需要配对"})
 
     def do_POST(self):
+        if self.path == "/local/azure":
+            if not self.is_local_console():
+                self.reply(403, {"error": "仅允许本机配置"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 8192:
+                    raise ValueError()
+                form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8"), keep_blank_values=True)
+                action = (form.get("action") or ["save"])[0]
+                if action == "clear":
+                    self.server.config.pop("azure_key", None)
+                    self.server.config.pop("azure_region", None)
+                    self.server.config.pop("azure_style", None)
+                else:
+                    region = (form.get("azure_region") or [""])[0].strip().lower()
+                    key = (form.get("azure_key") or [""])[0].strip() or (self.server.config.get("azure_key") or "")
+                    style = (form.get("azure_style") or [""])[0].strip()
+                    if not key or not AZURE_REGION_RE.match(region) or style not in AZURE_STYLES:
+                        raise ValueError()
+                    self.server.config["azure_key"] = key
+                    self.server.config["azure_region"] = region
+                    self.server.config["azure_style"] = style
+                save_config(self.server.config)
+                self.send_response(303)
+                self.send_header("Location", "/")
+                self.send_header("Connection", "close")
+                self.end_headers()
+            except Exception:
+                self.reply(400, {"error": "无效云端配置（请填写有效 Key 和区域如 eastasia）"})
+            return
+
         if self.path != "/v1/speak" or not self.authorized():
             self.reply(403, {"error": "需要配对"})
             return
@@ -206,12 +337,20 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": "无效朗读请求"})
             return
         try:
-            self.reply(200, self.server.worker.synthesize(text, rate, pitch, speech_language(text, language), model), "audio/wav")
+            lang = speech_language(text, language)
+            if model == "xiaoxiao_cloud":
+                creds = azure_credentials(self.server.config)
+                if not creds:
+                    raise RuntimeError("尚未在电脑端配置云端晓晓 API")
+                audio = self.server.cloud.synthesize(text, rate, pitch, lang, *creds)
+            else:
+                audio = self.server.worker.synthesize(text, rate, pitch, lang, model)
+            self.reply(200, audio, "audio/wav")
         except Exception:
             self.reply(503, {"error": "电脑语音暂不可用"})
 
 
-def discover(config, stop):
+def discover(config, stop, port=HTTP_PORT):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind(("0.0.0.0", DISCOVERY_PORT))
         udp.settimeout(1)
@@ -224,20 +363,38 @@ def discover(config, stop):
                 nonce = request.get("nonce", "")
                 if not private_peer(peer[0]) or request.get("service") != MARKER or not isinstance(nonce, str) or len(nonce) != 32:
                     continue
-                reply = {"service": MARKER, "nonce": nonce, "id": config["id"], "port": HTTP_PORT}
+                reply = {"service": MARKER, "nonce": nonce, "id": config["id"], "port": port}
                 udp.sendto(json.dumps(reply).encode(), peer)
             except (socket.timeout, ValueError, UnicodeError):
                 continue
 
 
+def bind_bridge_server(config, worker):
+    last_error = None
+    for candidate in FALLBACK_PORTS:
+        try:
+            return BridgeServer(("0.0.0.0", candidate), config, worker)
+        except OSError as exc:
+            last_error = exc
+    raise last_error
+
+
 def main():
     config = load_config()
     worker = SapiWorker()
-    # Verify the exact local voice before advertising. No silent use of an online token.
-    worker.synthesize("墨阅电脑语音已就绪。", 1, 1)
-    server = BridgeServer(("0.0.0.0", HTTP_PORT), config, worker)
+    server = bind_bridge_server(config, worker)
+    port_file = ROOT / ".runtime" / "port"
+    port_file.write_text(str(server.server_port), encoding="utf-8")
     stop = threading.Event()
-    threading.Thread(target=discover, args=(config, stop), daemon=True).start()
+    threading.Thread(target=discover, args=(config, stop, server.server_port), daemon=True).start()
+
+    def warmup():
+        try:
+            worker.synthesize("墨阅电脑语音已就绪。", 1, 1)
+        except Exception:
+            pass  # Cloud Xiaoxiao and console page remain usable even if local SAPI is unavailable.
+
+    threading.Thread(target=warmup, daemon=True).start()
     try:
         server.serve_forever()
     finally:

@@ -24,7 +24,8 @@ object VoiceAddress {
 
 data class ComputerVoice(val host: String, val id: String, val key: String,
                          val languages: Set<String> = setOf("zh-CN", "en-US"),
-                         val models: Set<String> = setOf("auto"))
+                         val models: Set<String> = setOf("auto"),
+                         val port: Int = 37262)
 
 class ComputerVoiceClient(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("computer_voice", Context.MODE_PRIVATE)
@@ -45,13 +46,14 @@ class ComputerVoiceClient(context: Context) {
     fun pair(code: String, manualHost: String = ""): ComputerVoice {
         val key = code.replace(" ", "").trim().uppercase(java.util.Locale.ROOT)
         require(key.matches(Regex("[A-F0-9]{16}"))) { "请输入电脑页面上的 16 位配对码" }
-        val hosts = if (manualHost.isNotBlank()) {
+        val candidates = if (manualHost.isNotBlank()) {
             require(VoiceAddress.valid(manualHost.trim())) { "请输入电脑的局域网 IPv4 地址" }
-            listOf(manualHost.trim() to "")
+            val trimmed = manualHost.trim()
+            listOf(37262, 18762, 28762, 8762).map { Triple(trimmed, it, "") }
         } else discover(null)
-        for ((host, id) in hosts) {
-            val result = runCatching { health(host, key, id) }.getOrNull() ?: continue
-            prefs.edit().putString("host", result.host).putString("id", result.id)
+        for ((host, port, id) in candidates) {
+            val result = runCatching { health(host, port, key, id) }.getOrNull() ?: continue
+            prefs.edit().putString("host", result.host).putInt("port", result.port).putString("id", result.id)
                 .putString("key", key).putBoolean("enabled", true).apply()
             return result
         }
@@ -64,17 +66,18 @@ class ComputerVoiceClient(context: Context) {
         val id = prefs.getString("id", "").orEmpty()
         if (key.isEmpty() || id.isEmpty()) return null
         val savedHost = prefs.getString("host", "").orEmpty()
-        runCatching { health(savedHost, key, id) }.getOrNull()?.let { return it }
-        for ((host, foundId) in discover(id)) {
-            val result = runCatching { health(host, key, foundId) }.getOrNull() ?: continue
-            prefs.edit().putString("host", host).apply()
+        val savedPort = prefs.getInt("port", 37262).takeIf { it in 1..65535 } ?: 37262
+        runCatching { health(savedHost, savedPort, key, id) }.getOrNull()?.let { return it }
+        for ((host, port, foundId) in discover(id)) {
+            val result = runCatching { health(host, port, key, foundId) }.getOrNull() ?: continue
+            prefs.edit().putString("host", host).putInt("port", port).apply()
             return result
         }
         return null
     }
 
-    private fun health(host: String, key: String, expectedId: String): ComputerVoice {
-        val connection = connection(host, "/v1/health", key)
+    private fun health(host: String, port: Int, key: String, expectedId: String): ComputerVoice {
+        val connection = connection(host, port, "/v1/health", key)
         try {
             connection.readTimeout = 1500
             check(connection.responseCode == 200)
@@ -88,7 +91,7 @@ class ComputerVoiceClient(context: Context) {
             val models = body.optJSONArray("models")?.let { array ->
                 (0 until array.length()).map { array.optString(it) }.toSet()
             } ?: setOf("auto")
-            return ComputerVoice(host, id, key, languages, models)
+            return ComputerVoice(host, id, key, languages, models, port)
         } finally { connection.disconnect() }
     }
 
@@ -99,7 +102,7 @@ class ComputerVoiceClient(context: Context) {
         require(language in setOf("zh-CN", "en-US", "ja-JP"))
         check(model.wireName in voice.models) { "电脑尚未提供${model.title}模型，请检查音色或更新电脑语音服务" }
         check(model != ComputerVoiceModel.AUTO || language != "ja-JP" || "ja-JP" in voice.languages) { "电脑还没有日语音色，请更新电脑服务并安装七海日语音色" }
-        val connection = connection(voice.host, "/v1/speak", voice.key)
+        val connection = connection(voice.host, voice.port, "/v1/speak", voice.key)
         try {
             connection.requestMethod = "POST"
             connection.doOutput = true
@@ -118,9 +121,10 @@ class ComputerVoiceClient(context: Context) {
         } finally { connection.disconnect() }
     }
 
-    private fun connection(host: String, path: String, key: String): HttpURLConnection {
+    private fun connection(host: String, port: Int, path: String, key: String): HttpURLConnection {
         require(VoiceAddress.valid(host))
-        return (URL("http://$host:37262$path").openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
+        require(port in 1..65535)
+        return (URL("http://$host:$port$path").openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
             instanceFollowRedirects = false
             connectTimeout = 1200
             readTimeout = 1500
@@ -128,8 +132,8 @@ class ComputerVoiceClient(context: Context) {
         }
     }
 
-    private fun discover(expectedId: String?): List<Pair<String, String>> {
-        val found = linkedMapOf<String, String>()
+    private fun discover(expectedId: String?): List<Triple<String, Int, String>> {
+        val found = linkedMapOf<String, Pair<Int, String>>()
         val nonce = UUID.randomUUID().toString().replace("-", "")
         val payload = JSONObject().put("service", MARKER).put("nonce", nonce).toString().toByteArray()
         runCatching {
@@ -149,13 +153,16 @@ class ComputerVoiceClient(context: Context) {
                         val host = packet.address.hostAddress ?: return@runCatching
                         val body = JSONObject(String(packet.data, 0, packet.length, Charsets.UTF_8))
                         val id = body.getString("id")
+                        val port = body.optInt("port")
                         if (VoiceAddress.valid(host) && body.optString("service") == MARKER && body.optString("nonce") == nonce &&
-                            body.optInt("port") == 37262 && id.matches(Regex("[a-f0-9]{32}")) && (expectedId == null || id == expectedId)) found[host] = id
+                            port in 1..65535 && id.matches(Regex("[a-f0-9]{32}")) && (expectedId == null || id == expectedId)) {
+                            found[host] = port to id
+                        }
                     }
                 }
             }
         }
-        return found.toList()
+        return found.map { (host, pair) -> Triple(host, pair.first, pair.second) }
     }
 
     private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
