@@ -12,8 +12,8 @@
     <string name="group_empty_title">This group is empty</string>
     <string name="group_empty_hint">Tap ⋮ in the top-right, then \"Add Books\" to put books here.\nYou can also long-press a book on the shelf and choose \"Move to Group\".</string>
     <plurals name="group_book_meta">
-        <item quantity="one">%1$d chapter · %2$d%% read</item>
-        <item quantity="other">%1$d chapters · %2$d%% read</item>
+        <item quantity="one">%1$d ch · %2$d%% read</item>
+        <item quantity="other">%1$d ch · %2$d%% read</item>
     </plurals>
     <string name="group_remove">Remove from Group</string>
     <string name="group_toast_removed">Removed from group</string>

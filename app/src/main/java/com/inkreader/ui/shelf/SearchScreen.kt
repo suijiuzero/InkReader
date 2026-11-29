@@ -64,6 +64,7 @@ import com.inkreader.ui.component.EmptyState
 import com.inkreader.ui.component.InkIcon
 import com.inkreader.ui.component.InkIconButton
 import com.inkreader.ui.component.InkProgress
+import com.inkreader.ui.component.SingleLineAutoFitText
 import com.inkreader.ui.component.formatBookChapterReadMeta
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
@@ -242,12 +243,11 @@ private fun SearchResultCard(book: Book, onClick: () -> Unit, onLongClick: () ->
             Spacer(Modifier.height(7.dp))
             InkProgress(book.displayProgress, Modifier.fillMaxWidth())
             Spacer(Modifier.height(5.dp))
-            Text(
+            SingleLineAutoFitText(
                 text = formatBookChapterReadMeta(book, R.plurals.search_book_meta),
                 style = InkType.Caption.copy(fontSize = 10.sp),
                 color = p.textFaint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

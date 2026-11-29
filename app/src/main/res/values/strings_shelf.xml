@@ -16,9 +16,9 @@
     <string name="shelf_empty_title">书架还是空的</string>
     <string name="shelf_empty_hint">支持 TXT、Word、Markdown、PDF、HTML、EPUB；\n也可以把多个文件合并成一本书，或直接新建一本手写。</string>
     <string name="shelf_new_blank_book">新建一本空白书籍</string>
-    <string name="shelf_chapter_progress">%1$d 章 · 已读 %2$d%%</string>
+    <string name="shelf_chapter_progress">%1$d章·已读%2$d%%</string>
     <plurals name="chapter_read_under_one">
-        <item quantity="other">%1$d 章 · 已读不足1%%</item>
+        <item quantity="other">%1$d章·已读不足1%%</item>
     </plurals>
     <string name="shelf_source_merged">合集</string>
     <string name="shelf_source_manual">手写</string>

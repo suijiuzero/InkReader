@@ -101,6 +101,7 @@ import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.component.InkTopBar
 import com.inkreader.ui.component.SectionLabel
+import com.inkreader.ui.component.SingleLineAutoFitText
 import com.inkreader.ui.component.dangerColor
 import com.inkreader.ui.component.formatBookChapterReadMeta
 import com.inkreader.ui.component.formatProgressText
@@ -727,12 +728,11 @@ private fun BookGrid(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(5.dp))
-                    Text(
+                    SingleLineAutoFitText(
                         text = formatBookChapterReadMeta(b, R.string.shelf_chapter_progress, plural = false),
                         style = InkType.Caption.copy(fontSize = 10.sp),
                         color = p.textFaint,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }

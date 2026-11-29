@@ -11,7 +11,7 @@
     <string name="group_empty_title">这个分组还是空的</string>
     <string name="group_empty_hint">右上角 ⋮ →「添加书籍」把书放进来；\n也可以长按书架上的书「移动到分组」。</string>
     <plurals name="group_book_meta">
-        <item quantity="other">%1$d 章 · 已读 %2$d%%</item>
+        <item quantity="other">%1$d章·已读%2$d%%</item>
     </plurals>
     <string name="group_remove">移出分组</string>
     <string name="group_toast_removed">已移出分组</string>

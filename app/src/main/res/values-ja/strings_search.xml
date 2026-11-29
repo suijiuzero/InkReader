@@ -10,6 +10,6 @@
         <item quantity="other">%1$d 冊見つかりました</item>
     </plurals>
     <plurals name="search_book_meta">
-        <item quantity="other">%1$d章 · 読了 %2$d%%</item>
+        <item quantity="other">%1$d章·読了%2$d%%</item>
     </plurals>
 </resources>

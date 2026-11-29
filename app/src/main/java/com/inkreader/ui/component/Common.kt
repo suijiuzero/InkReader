@@ -60,10 +60,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkreader.R
@@ -646,3 +650,42 @@ fun formatChapterReadMeta(chapters: Int, progress: Float, started: Boolean, norm
 @Composable
 fun formatBookChapterReadMeta(book: Book, normalRes: Int, plural: Boolean = true): String =
     formatChapterReadMeta(book.totalChapters, book.displayProgress, book.hasStartedReading(), normalRes, plural)
+
+@Composable
+fun SingleLineAutoFitText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    minFontSize: TextUnit = 7.5.sp,
+) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val maxWidthPx = constraints.maxWidth
+        val fittedStyle = remember(text, style, maxWidthPx) {
+            var size = style.fontSize
+            var candidate = style
+            while (size.value > minFontSize.value && maxWidthPx > 0) {
+                val layout = measurer.measure(
+                    text = text,
+                    style = candidate,
+                    maxLines = 1,
+                    softWrap = false,
+                    constraints = Constraints(maxWidth = maxWidthPx),
+                )
+                if (!layout.hasVisualOverflow) break
+                size = (size.value - 0.5f).coerceAtLeast(minFontSize.value).sp
+                candidate = style.copy(fontSize = size)
+            }
+            candidate
+        }
+        Text(
+            text = text,
+            style = fittedStyle,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

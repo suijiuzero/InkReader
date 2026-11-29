@@ -11,7 +11,7 @@
     <string name="group_empty_title">このグループはまだ空です</string>
     <string name="group_empty_hint">右上の ⋮ →「本を追加」から本を入れられます。\n本棚の本を長押しして「グループへ移動」でも追加できます。</string>
     <plurals name="group_book_meta">
-        <item quantity="other">%1$d章 · 読了 %2$d%%</item>
+        <item quantity="other">%1$d章·読了%2$d%%</item>
     </plurals>
     <string name="group_remove">グループから外す</string>
     <string name="group_toast_removed">グループから外しました</string>

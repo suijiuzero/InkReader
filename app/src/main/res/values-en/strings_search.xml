@@ -11,7 +11,7 @@
         <item quantity="other">Found %1$d books</item>
     </plurals>
     <plurals name="search_book_meta">
-        <item quantity="one">%1$d chapter · %2$d%% read</item>
-        <item quantity="other">%1$d chapters · %2$d%% read</item>
+        <item quantity="one">%1$d ch · %2$d%% read</item>
+        <item quantity="other">%1$d ch · %2$d%% read</item>
     </plurals>
 </resources>

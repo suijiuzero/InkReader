@@ -68,6 +68,7 @@ import com.inkreader.ui.component.InkIcon
 import com.inkreader.ui.component.InkIconButton
 import com.inkreader.ui.component.InkProgress
 import com.inkreader.ui.component.InkTextButton
+import com.inkreader.ui.component.SingleLineAutoFitText
 import com.inkreader.ui.component.dangerColor
 import com.inkreader.ui.component.formatBookChapterReadMeta
 import com.inkreader.ui.component.formatReadPercentLabel
@@ -497,11 +498,11 @@ private fun GroupBookCard(
         Spacer(Modifier.height(5.dp))
         InkProgress(book.displayProgress, Modifier.fillMaxWidth().padding(horizontal = 2.dp))
         Spacer(Modifier.height(3.dp))
-        Text(
+        SingleLineAutoFitText(
             text = formatReadPercentLabel(book),
             style = InkType.Caption.copy(fontSize = 9.5.sp),
             color = p.textFaint,
-            modifier = Modifier.padding(horizontal = 2.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)
         )
         Spacer(Modifier.height(4.dp))
     }

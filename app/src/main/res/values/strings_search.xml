@@ -10,6 +10,6 @@
         <item quantity="other">找到 %1$d 本</item>
     </plurals>
     <plurals name="search_book_meta">
-        <item quantity="other">%1$d 章 · 已读 %2$d%%</item>
+        <item quantity="other">%1$d章·已读%2$d%%</item>
     </plurals>
 </resources>

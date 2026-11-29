@@ -17,10 +17,10 @@
     <string name="shelf_empty_title">Your bookshelf is empty</string>
     <string name="shelf_empty_hint">Supports TXT, Word, Markdown, PDF, HTML and EPUB;\nyou can also merge several files into one book, or create a blank handwritten one.</string>
     <string name="shelf_new_blank_book">Create a blank book</string>
-    <string name="shelf_chapter_progress">%1$d chapters · %2$d%% read</string>
+    <string name="shelf_chapter_progress">%1$d ch · %2$d%% read</string>
     <plurals name="chapter_read_under_one">
-        <item quantity="one">%1$d chapter · &lt;1%% read</item>
-        <item quantity="other">%1$d chapters · &lt;1%% read</item>
+        <item quantity="one">%1$d ch · &lt;1%% read</item>
+        <item quantity="other">%1$d ch · &lt;1%% read</item>
     </plurals>
     <string name="shelf_source_merged">Collection</string>
     <string name="shelf_source_manual">Handwritten</string>
