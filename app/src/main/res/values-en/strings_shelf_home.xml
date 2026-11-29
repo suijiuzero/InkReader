@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="shelf_my_library">My library</string>
-    <string name="shelf_book_count">%1$d books</string>
     <string name="shelf_resume_chapter">Last read · Chapter %1$d</string>
     <string name="shelf_resume_action">Continue reading →</string>
     <string name="shelf_filter_all">All</string>
@@ -12,4 +11,8 @@
     <string name="shelf_add_actions">Add books</string>
     <string name="shelf_filter_empty">No books match this filter</string>
     <string name="shelf_library_subtitle">MY LIBRARY</string>
+    <plurals name="shelf_home_book_count">
+        <item quantity="one">%1$d book</item>
+        <item quantity="other">%1$d books</item>
+    </plurals>
 </resources>

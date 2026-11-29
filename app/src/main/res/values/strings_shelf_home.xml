@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="shelf_my_library">我的书架</string>
-    <string name="shelf_book_count">%1$d 本</string>
     <string name="shelf_resume_chapter">上次读到 · 第 %1$d 章</string>
     <string name="shelf_resume_action">继续阅读 →</string>
     <string name="shelf_filter_all">全部</string>
@@ -12,4 +11,7 @@
     <string name="shelf_add_actions">添加书籍</string>
     <string name="shelf_filter_empty">没有符合条件的书籍</string>
     <string name="shelf_library_subtitle">本地书库</string>
+    <plurals name="shelf_home_book_count">
+        <item quantity="other">%1$d 本</item>
+    </plurals>
 </resources>

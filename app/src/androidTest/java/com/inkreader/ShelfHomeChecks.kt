@@ -104,7 +104,30 @@ object ShelfHomeChecks {
                 runner.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
                 await("Back did not collapse add menu") { find(label(R.string.shelf_new_book)) == null }
             }
+            runBlocking { container.repo.updateProgress(recent, 0, 0, 0f) }
             render(ReaderTheme.PAPER)
+            await("Zero progress absent") { find("0%") != null }
+            capture("paper-zero")
+            val progressNode = visible().firstOrNull { it.rangeInfo?.current == 0f } ?: error("Zero progress indicator missing")
+            val bounds = android.graphics.Rect().also(progressNode::getBoundsInScreen)
+            val frame = runner.uiAutomation.takeScreenshot() ?: error("Zero progress screenshot missing")
+            val x = bounds.left + bounds.width() * 4 / 5
+            val y = bounds.centerY()
+            val track = frame.getPixel(x, y)
+            val background = frame.getPixel(x, y + (8 * activity.resources.displayMetrics.density).toInt())
+            val difference = kotlin.math.abs(android.graphics.Color.red(track) - android.graphics.Color.red(background)) +
+                kotlin.math.abs(android.graphics.Color.green(track) - android.graphics.Color.green(background)) +
+                kotlin.math.abs(android.graphics.Color.blue(track) - android.graphics.Color.blue(background))
+            frame.recycle()
+            check(difference > 16) { "Zero progress track is invisible" }
+            val titleBounds = android.graphics.Rect().also(find(label(R.string.shelf_my_library))!!::getBoundsInScreen)
+            val countText = context.resources.getQuantityString(R.plurals.shelf_home_book_count, 11, 11)
+            val countBounds = android.graphics.Rect().also(find(countText)!!::getBoundsInScreen)
+            check(kotlin.math.abs(titleBounds.centerY() - countBounds.centerY()) < 12) { "Book count uses a separate row" }
+            runBlocking { container.repo.updateProgress(recent, 0, 100, .83f) }
+            runner.runOnMainSync { container.library.refresh() }
+            await("Updated progress absent") { find("83%") != null }
+            capture("paper-eighty-three")
             click(label(R.string.shelf_filter_unread))
             check(find(label(R.string.shelf_resume_action)) != null) { "Filter hid resume card" }
             click(label(R.string.shelf_filter_all))

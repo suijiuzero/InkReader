@@ -146,7 +146,15 @@ object ImageReaderChecks {
             capture("scroll").recycle()
             for ((title, name) in listOf("Image PDF" to "pdf", "Image Scan" to "scan", "Image Rotated" to "rotated")) {
                 runner.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
-                await("Image shelf did not return") { find(title) != null }
+                await("Image shelf did not return") { find(context.getString(R.string.shelf_toggle_view)) != null }
+                // The resume header can put later shelf rows below the viewport.
+                for (attempt in 0 until 8) {
+                    if (find(title) != null) break
+                    val list = visible().firstOrNull { it.isScrollable } ?: break
+                    if (!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break
+                    Thread.sleep(500)
+                }
+                await("Image shelf book missing after scrolling") { find(title) != null }
                 runner.runOnMainSync { container.prefs.save(container.prefs.load().copy(pageMode = PageMode.PAGE)) }
                 click(title)
                 await("PDF image did not render") { find(image) != null }

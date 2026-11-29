@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,37 +32,45 @@ import com.inkreader.ui.theme.LocalInkPalette
 internal fun ShelfHomeHeader(recent: Book?, count: Int, filter: ShelfFilter, onFilter: (ShelfFilter) -> Unit,
     onContinue: (Book) -> Unit, sortControl: @Composable () -> Unit) {
     val p = LocalInkPalette.current
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (recent != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.detail_continue_reading), color = p.textSecondary, fontSize = 14.sp)
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.accentSoft)
-                    .clickable { onContinue(recent) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BookCover(recent, Modifier.width(76.dp).aspectRatio(.70f))
-                    Spacer(Modifier.width(16.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    .clickable { onContinue(recent) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BookCover(recent, Modifier.width(72.dp).aspectRatio(.70f))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(recent.title, color = p.textPrimary, fontWeight = FontWeight.SemiBold,
-                            fontSize = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            fontSize = 18.sp, lineHeight = 23.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(stringResource(R.string.shelf_resume_chapter,
                             (recent.lastChapterIndex + 1).coerceIn(1, recent.totalChapters.coerceAtLeast(1))),
-                            color = p.textSecondary, fontSize = 12.sp)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            InkProgress(recent.displayProgress, Modifier.weight(1f))
+                            color = p.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
+                        Row(Modifier.fillMaxWidth(.8f), verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { recent.displayProgress },
+                                modifier = Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                color = p.accent, trackColor = p.textSecondary.copy(alpha = .22f),
+                                strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                gapSize = 0.dp, drawStopIndicator = {})
                             Spacer(Modifier.width(10.dp))
-                            Text("${(recent.displayProgress * 100).toInt()}%", color = p.textSecondary, fontSize = 12.sp)
+                            Text("${(recent.displayProgress * 100).toInt()}%", color = p.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
                         }
                         Text(stringResource(R.string.shelf_resume_action), color = p.accent,
-                            fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp)
                     }
                 }
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.shelf_my_library), fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold, color = p.textPrimary)
-                    Text(stringResource(R.string.shelf_book_count, count), fontSize = 12.sp, color = p.textSecondary)
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.shelf_my_library), fontSize = 22.sp, lineHeight = 26.sp,
+                        fontWeight = FontWeight.Bold, color = p.textPrimary, maxLines = 2,
+                        modifier = Modifier.weight(1f, fill = false), overflow = TextOverflow.Ellipsis)
+                    Text(pluralStringResource(R.plurals.shelf_home_book_count, count, count), fontSize = 12.sp,
+                        lineHeight = 18.sp, color = p.textSecondary, maxLines = 1)
                 }
                 sortControl()
             }
