@@ -45,6 +45,7 @@ import com.inkreader.ui.component.InkDialogShell
 import com.inkreader.ui.component.InkIcon
 import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.component.InkTextButton
+import com.inkreader.ui.component.SingleLineAutoFitText
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
 import com.inkreader.ui.theme.groupCoverBackground
@@ -113,13 +114,12 @@ fun GroupCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(7.dp))
-            Text(
+            Spacer(Modifier.height(5.dp))
+            SingleLineAutoFitText(
                 text = pluralStringResource(R.plurals.shelf_group_books_count, books.size, books.size),
                 style = InkType.Caption.copy(fontSize = 10.sp),
                 color = p.textFaint,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

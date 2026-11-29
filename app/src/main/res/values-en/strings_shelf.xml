@@ -45,12 +45,12 @@
     <string name="shelf_group_created">Created group \"%1$s\"</string>
     <string name="shelf_group_name_hint">Group name</string>
     <plurals name="shelf_group_books_count">
-        <item quantity="one">%1$d book · Group</item>
-        <item quantity="other">%1$d books · Group</item>
+        <item quantity="one">%1$d book·Group</item>
+        <item quantity="other">%1$d books·Group</item>
     </plurals>
     <plurals name="shelf_group_row_hint">
-        <item quantity="one">%1$d book · Long-press a book to remove or move it</item>
-        <item quantity="other">%1$d books · Long-press a book to remove or move it</item>
+        <item quantity="one">%1$d book·Long-press a book to remove or move it</item>
+        <item quantity="other">%1$d books·Long-press a book to remove or move it</item>
     </plurals>
     <plurals name="shelf_move_to_group">
         <item quantity="one">Move %1$d book to</item>

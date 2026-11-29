@@ -41,10 +41,10 @@
     <string name="shelf_group_created">グループ「%1$s」を作成しました</string>
     <string name="shelf_group_name_hint">グループ名</string>
     <plurals name="shelf_group_books_count">
-        <item quantity="other">%1$d 冊 · グループ</item>
+        <item quantity="other">%1$d冊·グループ</item>
     </plurals>
     <plurals name="shelf_group_row_hint">
-        <item quantity="other">%1$d 冊 · 本を長押しでグループから外す/移動</item>
+        <item quantity="other">%1$d冊·本を長押しでグループから外す/移動</item>
     </plurals>
     <plurals name="shelf_move_to_group">
         <item quantity="other">%1$d 冊の移動先</item>

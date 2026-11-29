@@ -41,10 +41,10 @@
     <string name="shelf_group_created">已创建分组「%1$s」</string>
     <string name="shelf_group_name_hint">分组名称</string>
     <plurals name="shelf_group_books_count">
-        <item quantity="other">%1$d 本 · 分组</item>
+        <item quantity="other">%1$d本·分组</item>
     </plurals>
     <plurals name="shelf_group_row_hint">
-        <item quantity="other">%1$d 本 · 长按书本可移出/移动分组</item>
+        <item quantity="other">%1$d本·长按书本可移出/移动分组</item>
     </plurals>
     <plurals name="shelf_move_to_group">
         <item quantity="other">把 %1$d 本移动到</item>
