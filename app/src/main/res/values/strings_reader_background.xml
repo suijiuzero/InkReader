@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="background_none">纯色</string>
+    <string name="background_paper">素雅宣纸</string>
+    <string name="background_aged">岁月书笺</string>
+    <string name="background_bamboo">清风竹影</string>
+    <string name="background_mountains">烟雨远山</string>
+    <string name="background_mist">晨曦薄雾</string>
+    <string name="background_sunlight">午后暖阳</string>
+    <string name="background_night">静夜墨纸</string>
+    <string name="background_stars">星空长夜</string>
+    <string name="background_colors">颜色</string>
+    <string name="background_label">背景</string>
+    <string name="background_custom">自定义</string>
+    <string name="background_custom_number">自定义 %1$d</string>
+    <string name="background_opacity">背景浓度</string>
+    <string name="background_blur">背景模糊</string>
+    <string name="background_position">调整位置</string>
+    <string name="background_delete">删除背景</string>
+    <string name="background_inherited">背景：跟随全局</string>
+    <string name="background_book_only">背景：仅本书</string>
+    <string name="background_follow_global">跟随全局</string>
+    <string name="background_make_global">设为全局</string>
+    <string name="background_reset">恢复纯色背景</string>
+    <string name="background_working">正在处理图片…</string>
+    <string name="background_position_hint">拖动调整位置 · 双指缩放；保存后生效</string>
+    <string name="background_reset_position">位置复原</string>
+    <string name="background_collapse">收起</string>
+    <string name="background_delete_hint">删除此图片后，使用它的书籍和全局设置将恢复纯色背景。</string>
+    <string name="background_operation_failed">无法处理背景。请选择 JPG、PNG 或 WebP 图片（不超过 24 MB），自定义收藏最多 32 张。</string>
+    <string name="background_save_failed">背景保存失败，请重试。</string>
+</resources>

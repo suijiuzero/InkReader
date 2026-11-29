@@ -17,6 +17,7 @@ import com.inkreader.data.model.Mark
 import com.inkreader.data.model.MarkType
 import com.inkreader.data.model.PageMode
 import com.inkreader.data.model.ReaderPrefs
+import com.inkreader.data.model.ReaderBackground
 import com.inkreader.data.model.SearchHit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +84,47 @@ class ReaderSession(
         private set
     var prefs by mutableStateOf(container.prefs.load())
         private set
+    var background by mutableStateOf(ReaderBackground())
+        private set
+    var backgroundInherited by mutableStateOf(true)
+        private set
+    var backgroundFavorites by mutableStateOf<List<String>>(emptyList())
+        private set
+    internal val backgroundAssets get() = repo.readerBackgrounds
+    private var desiredGlobalBackground: ReaderBackground? = null
+    private data class BackgroundSave(val override: ReaderBackground?, val global: ReaderBackground?)
+    private val backgroundWriter = CoalescingWriter<BackgroundSave>(container.scope, onError = {
+        Toast.makeText(container.appContext, container.appContext.getString(R.string.background_save_failed), Toast.LENGTH_LONG).show()
+    }) { request ->
+        repo.readerBackgrounds.save(bookId, request.override, request.global)
+        // 只清"这次真正写下去的那份"；等待期间又设了新的全局值就留给下一轮，避免旧值覆盖别人。
+        if (request.global != null && desiredGlobalBackground == request.global) desiredGlobalBackground = null
+    }
+    private fun saveBackground() = backgroundWriter.submit(BackgroundSave(if (backgroundInherited) null else background, desiredGlobalBackground))
+    fun updateBackground(value: ReaderBackground) {
+        background = value.validated(); backgroundInherited = false; saveBackground()
+    }
+    fun makeBackgroundGlobal() {
+        desiredGlobalBackground = background; backgroundInherited = true; saveBackground()
+    }
+    suspend fun followGlobalBackground() {
+        backgroundWriter.awaitIdle()
+        background = withContext(Dispatchers.IO) { repo.readerBackgrounds.global() }
+        backgroundInherited = true; desiredGlobalBackground = null; saveBackground()
+    }
+    suspend fun importBackground(uri: android.net.Uri): String {
+        backgroundWriter.awaitIdle()
+        val key = repo.readerBackgrounds.import(uri)
+        backgroundFavorites = withContext(Dispatchers.IO) { repo.readerBackgrounds.favoriteKeys() }
+        return key
+    }
+    suspend fun deleteBackground(key: String) {
+        backgroundWriter.awaitIdle(); repo.readerBackgrounds.delete(key)
+        desiredGlobalBackground = null
+        val state = repo.readerBackgrounds.load(bookId)
+        background = state.background; backgroundInherited = state.inherited; backgroundFavorites = state.favorites
+    }
+    suspend fun flushBackground() = backgroundWriter.awaitIdle()
     var marks by mutableStateOf<List<Mark>>(emptyList())
         private set
 
@@ -291,6 +333,8 @@ class ReaderSession(
         scope.launch(errors) {
             loading = true
             val b = repo.book(bookId)
+            val backgroundState = repo.readerBackgrounds.load(bookId)
+            background = backgroundState.background; backgroundInherited = backgroundState.inherited; backgroundFavorites = backgroundState.favorites
             val chs = repo.chapters(bookId)
             val loadedMarks = repo.marks(bookId)
             // Publish the initial state atomically on Main. Exposing chapters before this
@@ -455,7 +499,7 @@ class ReaderSession(
         workerFactory: (() -> TextMeasurer)? = null
     ) {
         val changed = this.pendingWidth != widthPx || this.pendingHeight != heightPx ||
-            this.pendingStyle != style || this.measurer !== measurer || this.pendingDensity != density || this.pendingDirection != direction
+            this.pendingStyle?.copy(color = style.color) != style || this.measurer !== measurer || this.pendingDensity != density || this.pendingDirection != direction
         val anchor = currentOffset()
         this.workerMeasurerFactory = workerFactory
         this.measurer = measurer
@@ -907,13 +951,17 @@ class ReaderSession(
         val next = transform(prefs)
         val modeChanged = next.pageMode != prefs.pageMode
         val themeChanged = next.theme != prefs.theme
+        val layoutChanged = next.fontSize != prefs.fontSize || next.lineHeight != prefs.lineHeight ||
+            next.paraSpacing != prefs.paraSpacing || next.font != prefs.font || next.margin != prefs.margin ||
+            next.firstLineIndent != prefs.firstLineIndent || next.letterSpacing != prefs.letterSpacing || modeChanged
         // 换翻页方式前先记下旧模式下的位置，否则两套坐标会互相打架
         val anchor = currentOffset()
         prefs = next
-        invalidateNeighbors()
         // 偏好全局一套：改完当场落盘，其他书与书架外观一起跟着变
         if (persist) container.prefs.save(next)
         if (themeChanged) container.library.syncUiTheme()
+        if (!layoutChanged) return
+        invalidateNeighbors()
         if (modeChanged || next.pageMode == PageMode.SCROLL) {
             scrollOffset = anchor
             jumpRequest = anchor

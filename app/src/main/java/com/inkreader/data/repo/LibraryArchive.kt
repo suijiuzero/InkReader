@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.util.AtomicFile
 import com.inkreader.data.db.InkDb
 import com.inkreader.data.file.FileStore
+import com.inkreader.data.model.ReaderBackground
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -23,7 +24,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
     companion object {
         private val gate = Any()
         private const val MAX_BYTES = 4L * 1024 * 1024 * 1024
-        private val pathPattern = Regex("(?:library\\.json|(?:chapters|rich)/[0-9]+/[0-9]+\\.(?:txt|rich)|covers/[0-9]+\\.bin|notes/[0-9]+\\.json|images/[a-f0-9]{64}\\.img)")
+        private val pathPattern = Regex("(?:library\\.json|(?:chapters|rich)/[0-9]+/[0-9]+\\.(?:txt|rich)|covers/[0-9]+\\.bin|notes/[0-9]+\\.json|(?:images|backgrounds)/[a-f0-9]{64}\\.img)")
         private val preferenceKeys = setOf("font_size", "line_height", "para_spacing", "font", "theme", "page_mode", "page_animation",
             "margin", "volume_key_turn", "tag_sound", "chapter_flash", "indent", "brightness", "letter_spacing", "shelf_sort", "shelf_view", "tts_rate", "tts_pitch", "tts_timer")
         private fun checkpoint() { if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException() }
@@ -38,6 +39,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
         }
     }
     private val notes = File(context.filesDir, "recognition-notes")
+    private val backgrounds = ReaderBackgroundRepository(context, db, files)
     private fun rows(table: String, where: String = "", args: Array<String>? = null): JSONArray = JSONArray().also { out ->
         db.readableDatabase.rawQuery("SELECT * FROM $table $where", args).use { cursor ->
             while (cursor.moveToNext()) out.put(JSONObject().also { row -> cursor.columnNames.forEachIndexed { i, name ->
@@ -62,6 +64,9 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
             val books = rows("books", if (bookId == null) "ORDER BY id" else "WHERE id=?", bookId?.let { arrayOf(it.toString()) })
             require(bookId == null || books.length() == 1)
             val entries = JSONObject()
+            val backgroundKeys = if (bookId == null) backgrounds.favoriteKeys().toMutableSet() else mutableSetOf()
+            val globalBackground = if (bookId == null) backgrounds.global() else null
+            globalBackground?.assetKey?.let { backgroundKeys += it }
             ZipOutputStream(output.buffered()).use { zip ->
                 val buffer = ByteArray(32768)
                 val hash = MessageDigest.getInstance("SHA-256")
@@ -77,6 +82,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                 }
                 for (i in 0 until books.length()) {
                     val book = books.getJSONObject(i); val id = book.getLong("id")
+                    if (!book.isNull("reader_background")) ReaderBackground.decode(book.getString("reader_background")).assetKey?.let { backgroundKeys += it }
                     val chapters = rows("chapters", "WHERE book_id=? ORDER BY idx,id", arrayOf(id.toString()))
                     for (j in 0 until chapters.length()) {
                         val chapter = chapters.getJSONObject(j); val name = chapter.getString("file")
@@ -96,11 +102,16 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                     val note = File(notes, "book_$id.json")
                     if (note.isFile || File(note.path + ".bak").isFile) { val path = "notes/$id.json"; add(path, note); book.put("archive_notes", path) }
                 }
+                backgroundKeys.forEach { key ->
+                    backgrounds.readAsset(key) // Recover interrupted writes and reject corrupt backups at creation.
+                    add("backgrounds/$key.img", backgrounds.assetFile(key))
+                }
                 val preferences = JSONObject()
                 if (bookId == null) context.getSharedPreferences("ink_prefs", Context.MODE_PRIVATE).all.forEach { (key, value) ->
                     if (key in preferenceKeys && value != null) preferences.put(key, JSONObject().put("type", value.javaClass.simpleName).put("value", value))
                 }
-                val manifest = JSONObject().put("format", "ink-reader-library").put("version", 3).put("books", books)
+                val manifest = JSONObject().put("format", "ink-reader-library").put("version", 4).put("books", books)
+                    .put("reader_background_global", globalBackground?.encode() ?: JSONObject.NULL)
                     .put("groups", if (bookId == null) rows("groups", "ORDER BY sort_order,id") else
                         rows("groups", "WHERE id=?", arrayOf(books.getJSONObject(0).optLong("group_id").toString())))
                     .put("preferences", preferences).put("files", entries).toString().toByteArray()
@@ -114,6 +125,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
     fun restore(input: InputStream, replaceBook: Long? = null): Int = synchronized(gate) {
         val staging = File(context.cacheDir, "restore-${UUID.randomUUID()}").apply { check(mkdirs()) }
         val stagedChapters = ArrayList<String>(); val stagedCovers = ArrayList<String>(); val newNotes = ArrayList<Long>()
+        val stagedBackgrounds = ArrayList<String>()
         val previousNotes = replaceBook?.let { id ->
             val note = File(notes, "book_$id.json")
             if (!note.isFile && !File(note.path + ".bak").isFile) null else AtomicFile(note).openRead().use { input ->
@@ -144,18 +156,32 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                 }
             }
             val manifest = JSONObject(File(staging, "library.json").readText())
-            require(manifest.getString("format") == "ink-reader-library" && manifest.getInt("version") in 1..3)
+            require(manifest.getString("format") == "ink-reader-library" && manifest.getInt("version") in 1..4)
             val expectedFiles = manifest.getJSONObject("files")
             require(expectedFiles.keys().asSequence().toSet() == hashes.keys - "library.json")
             expectedFiles.keys().forEach { name -> val expected = expectedFiles.getJSONObject(name)
                 require(hashes[name] == (expected.getLong("bytes") to expected.getString("sha256"))) { "Archive checksum mismatch" } }
             fun source(path: String) = File(staging, path).also { require(path in hashes && path != "library.json") }
             val books = manifest.getJSONArray("books"); require(books.length() <= 50000)
+            val globalBackground = if (manifest.has("reader_background_global") && !manifest.isNull("reader_background_global"))
+                ReaderBackground.decode(manifest.getString("reader_background_global")) else null
+            fun checkBackground(config: ReaderBackground) { config.assetKey?.let { require("backgrounds/$it.img" in hashes) { "Missing background asset" } } }
+            globalBackground?.let { checkBackground(it) }
+            for (i in 0 until books.length()) if (!books.getJSONObject(i).isNull("reader_background"))
+                checkBackground(ReaderBackground.decode(books.getJSONObject(i).getString("reader_background")))
             if (replaceBook != null) require(books.length() == 1 && books.getJSONObject(0).getLong("id") == replaceBook && db.getBook(replaceBook) != null)
             val groups = manifest.getJSONArray("groups"); val groupMap = HashMap<Long, Long>()
             val oldIds = HashSet<Long>()
             db.inTransaction {
               files.withMediaWrite {
+                for (path in hashes.keys.filter { it.startsWith("backgrounds/") }) {
+                    val key = path.removePrefix("backgrounds/").removeSuffix(".img")
+                    require(hashes.getValue(path).first <= ReaderBackgroundRepository.MAX_BYTES && hashes.getValue(path).second == key)
+                    val target = backgrounds.assetFile(key)
+                    if (!target.isFile && !File(target.path + ".bak").isFile) stagedBackgrounds += key
+                    backgrounds.writeAsset(key, source(path).readBytes())
+                    db.writableDatabase.execSQL("INSERT OR IGNORE INTO reader_backgrounds(id,created) VALUES(?,?)", arrayOf(key, System.currentTimeMillis()))
+                }
                 for (path in hashes.keys.filter { it.startsWith("images/") }) {
                     val key = path.removePrefix("images/").removeSuffix(".img")
                     require(hashes.getValue(path).first <= 16L * 1024 * 1024 && hashes.getValue(path).second == key) { "Invalid image payload" }
@@ -226,6 +252,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                     if (replaceBook != null && !book.has("archive_notes")) { newNotes += id; AtomicFile(File(notes, "book_$id.json")).delete() }
                 }
                 if (replaceBook == null) {
+                    globalBackground?.let { backgrounds.setGlobal(it) }
                     val saved = manifest.getJSONObject("preferences"); val editor = prefs.edit()
                     preferenceKeys.forEach { editor.remove(it) }
                     saved.keys().forEach { key -> require(key in preferenceKeys); val row = saved.getJSONObject(key)
@@ -263,6 +290,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
             obsolete.forEach { files.deleteChapter(it) }; if (obsoleteCover.isNotEmpty()) files.deleteCover(obsoleteCover)
             books.length()
         } catch (t: Throwable) {
+            db.inTransaction { files.withMediaWrite { stagedBackgrounds.filter { it !in backgrounds.favoriteKeys() }.forEach { AtomicFile(backgrounds.assetFile(it)).delete() } } }
             stagedChapters.forEach { files.deleteChapter(it) }; stagedCovers.forEach { files.deleteCover(it) }
             newNotes.forEach { AtomicFile(File(notes, "book_$it.json")).delete() }
             if (replaceBook != null && previousNotes != null) {

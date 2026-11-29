@@ -177,6 +177,29 @@ fun ReaderScreen(
 
     var chrome by remember { mutableStateOf(false) }
     var showToc by remember { mutableStateOf(false) }
+    var showTheme by remember { mutableStateOf(false) }
+    var backgroundWorking by remember { mutableStateOf(false) }
+    var positionBackground by remember { mutableStateOf<com.inkreader.data.model.ReaderBackground?>(null) }
+    var deleteBackgroundKey by remember { mutableStateOf<String?>(null) }
+    fun backgroundAction(action: suspend () -> Unit) {
+        if (backgroundWorking) return
+        backgroundWorking = true
+        scope.launch {
+            try { action() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { android.widget.Toast.makeText(ctx, ctx.getString(R.string.background_operation_failed), android.widget.Toast.LENGTH_LONG).show() }
+            finally { backgroundWorking = false }
+        }
+    }
+    val backgroundPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) backgroundAction {
+            val key = session.importBackground(uri)
+            positionBackground = session.background.copy(id = "custom:$key", focusX = .5f, focusY = .5f, zoom = 1f)
+            chrome = true; showTheme = true
+        }
+    }
     var showSettings by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showTts by remember { mutableStateOf(false) }
@@ -228,6 +251,7 @@ fun ReaderScreen(
         scope.launch {
             session.saveProgress()
             session.flushProgress()
+            session.flushBackground()
             container.library.refresh()
             navigate()
         }
@@ -239,7 +263,11 @@ fun ReaderScreen(
 
     // 系统返回手势 / 返回键：和页内返回按钮走同一条路（保存进度 + 刷新书架 + 退出），
     // 否则手势返回会跳过存进度与刷新，书架停留在陈旧位置。
-    BackHandler { leaveReader(onBack) }
+    BackHandler {
+        if (positionBackground != null) positionBackground = null
+        else if (showTheme) showTheme = false
+        else leaveReader(onBack)
+    }
 
     // 音量键翻页：阅读器在前台、且工具栏是收起状态时才接管
     // 呼出顶栏/底栏说明用户正在「操作」，这时音量键应该照常调音量
@@ -275,6 +303,7 @@ fun ReaderScreen(
      * x 是点击位置在正文区里的横向像素（正文块是 fillMaxWidth，和分页宽度同一套坐标）。
      */
     fun onPageTap(x: Float) {
+        if (showTheme) { showTheme = false; return }
         if (selection != null) {
             selection = null
             return
@@ -374,7 +403,9 @@ fun ReaderScreen(
     }
 
     InkTheme(readerTheme = session.prefs.theme) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalReaderImageGallery provides imageGallery) {
+        val readingBackground = rememberBackgroundPaint(session.background, session.backgroundAssets)
+        androidx.compose.runtime.CompositionLocalProvider(LocalReaderImageGallery provides imageGallery,
+            LocalReaderBackground provides readingBackground) {
         val p = LocalInkPalette.current
         val density = LocalDensity.current
         val measurer = rememberTextMeasurer()
@@ -411,7 +442,7 @@ fun ReaderScreen(
         // 这样点开/收起工具栏不会改变正文区尺寸、也就不会触发重新分页。
         val headBarHeight = ReaderHeadBarHeight
 
-        Box(Modifier.fillMaxSize().background(p.background).then(autoTurn.observeTouches())
+        Box(Modifier.fillMaxSize().readerPaper().then(autoTurn.observeTouches())
             .then(if (imageGallery.page != null) Modifier.clearAndSetSemantics { } else Modifier)) {
             if (session.loading) {
                 InkLoading()
@@ -630,7 +661,7 @@ fun ReaderScreen(
                             // 顶栏这个「<」是「返回首页」（书架），不是回上一级
                             exitToShelf()
                         },
-                        onToc = { showToc = true },
+                        onToc = { showTheme = false; showToc = true },
                         // 右上角三点：直接进章节管
                         onMore = { openBookDetail() }
                     )
@@ -669,15 +700,19 @@ fun ReaderScreen(
                                 // 跳到某一章：整章从头开始排（和目录里点章节同一条路径）
                                 if (idx != session.chapterIndex) session.loadChapter(idx, 0)
                             },
-                            onToc = { showToc = true },
-                            onTheme = {
-                                val order = com.inkreader.data.model.ReaderTheme.values()
-                                val next = order[(order.indexOf(prefs.theme) + 1) % order.size]
-                                session.updatePrefs({ it.copy(theme = next) })
-                            },
-                            onSettings = { showSettings = true },
-                            onTts = { showTts = true },
-                            onSearch = { showSearch = true }
+                            onToc = { showTheme = false; showToc = true },
+                            onTheme = { showTheme = !showTheme },
+                            onSettings = { showTheme = false; showSettings = true },
+                            onTts = { showTheme = false; showTts = true },
+                            onSearch = { showTheme = false; showSearch = true },
+                            themeExpanded = showTheme,
+                            themePanel = if (showTheme) ({
+                                ReaderThemePanel(session, backgroundWorking,
+                                    onImport = { backgroundPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp")) },
+                                    onPosition = { positionBackground = session.background },
+                                    onDelete = { deleteBackgroundKey = session.background.assetKey },
+                                    onFollowGlobal = { backgroundAction { session.followGlobalBackground() } })
+                            }) else null
                         )
                     }
                 }
@@ -826,6 +861,23 @@ fun ReaderScreen(
                 onRate = { r, pi -> com.inkreader.tts.TtsService.setVoice(ctx, r, pi) },
                 onSleep = { com.inkreader.tts.TtsService.setSleep(ctx, it) }
             )
+        }
+        deleteBackgroundKey?.let { key ->
+            com.inkreader.ui.component.InkDialogShell(onDismiss = { deleteBackgroundKey = null },
+                title = stringResource(R.string.background_delete), buttons = {
+                    Row {
+                        InkTextButton(stringResource(R.string.action_cancel)) { deleteBackgroundKey = null }
+                        InkTextButton(stringResource(R.string.action_delete)) {
+                            deleteBackgroundKey = null
+                            backgroundAction { session.deleteBackground(key) }
+                        }
+                    }
+                }) {
+                Text(stringResource(R.string.background_delete_hint), color = p.textSecondary)
+            }
+        }
+        positionBackground?.let { background ->
+            BackgroundPositionEditor(session, background, onDismiss = { positionBackground = null })
         }
         ImageGalleryOverlay(imageGallery, session::imageFile)
         }
@@ -1037,7 +1089,10 @@ private fun PageSheet(
     val isCurrent = entry.isCurrentChapter && entry.localPageIndex == session.pageIndex
     val tagged = isCurrent && session.currentPageTag() != null
 
-    Box(Modifier.fillMaxSize().background(p.background)) {
+    // With no page animation the backdrop stays on the viewport. Other modes carry
+    // an opaque textured sheet, including the mirrored back side of a fold.
+    val paper = if (session.prefs.pageAnimation == PageAnimation.NONE) Modifier else Modifier.readerPaper()
+    Box(Modifier.fillMaxSize().then(paper)) {
         Column(Modifier.fillMaxSize()) {
             if (headerVisible) {
                 ReadingHeaderBar(
@@ -1451,7 +1506,6 @@ private fun ReadingHeaderBar(title: String, onBack: () -> Unit, backEnabled: Boo
     Row(
         Modifier
             .fillMaxWidth()
-            .background(p.background)
             .padding(top = topInset)
             .height(ReaderHeadBarHeight)
             .padding(start = 2.dp, end = 14.dp),

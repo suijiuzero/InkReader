@@ -61,6 +61,7 @@ class BookRepository(context: Context) {
     private val appContext = context.applicationContext
     val db = InkDb(appContext)
     val files = FileStore(appContext)
+    val readerBackgrounds = ReaderBackgroundRepository(appContext, db, files)
     private val indexedTxt = IndexedTxtStore(File(appContext.cacheDir, "indexed-txt"))
     private val corrections = ChapterCorrectionStore(appContext)
     private val archive = LibraryArchive(appContext, db, files)

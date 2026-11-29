@@ -161,3 +161,13 @@ Settings offers an optional local log, off by default. It keeps up to 200 loadin
 - Export uses a temporary snapshot so later edits do not change it. It attempts to save in Downloads and also offers sharing. Reading exports exclude bookmarks, notes and progress. Complete backups include illustrations and require a current app to restore the new image-capable format.
 
 Default covers offer six locally generated designs: classic, modern, minimal, cosmic, ink landscape and vintage. Open the chapter management menu → Design default cover to preview a style, choose a palette or try another cover, then save. The composition and palette stay stable after renaming, theme changes and backup restore. Imported image covers remain unchanged; restore the default cover before designing it. New backups include cover designs and require the updated app to restore; older backups remain supported.
+
+## Reading backgrounds
+
+Tap Theme in the reading toolbar to expand colors and backgrounds above the five bottom actions. Tap Collapse, the text or Back to close it. Colors use the existing global themes. Backgrounds cover only the reading page, including its header and footer; the shelf, settings and text layout remain unchanged.
+
+Choose solid or eight offline textures. Opacity ranges from 0–100%, initially 25%. Theme changes retain your background and tint built-in textures for light/dark themes. Custom JPG, PNG and WebP images retain their colors; select one from the system image/file picker (up to 24 MB, 32 saved images), drag and pinch to crop, and adjust blur. Images are copied into private app storage and included with settings in full backups. Deleting the original file does not remove the background.
+
+Changes apply to this book. Set as global makes the current background the default and lets this book follow it; other book overrides remain. Follow global clears this book’s override. Solid restores the current theme’s plain reading background. Deleting a custom image resets all backgrounds using it to solid.
+
+In scrolling mode the background stays fixed in the viewport. Slide, cover and fold move it with the page, including automatic turns. Narration highlights remain visible. Background changes do not repaginate or move your reading position. New backups require the updated app; older backups remain supported.

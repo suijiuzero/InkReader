@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="background_none">Solid</string>
+    <string name="background_paper">Rice paper</string>
+    <string name="background_aged">Aged paper</string>
+    <string name="background_bamboo">Bamboo</string>
+    <string name="background_mountains">Mountains</string>
+    <string name="background_mist">Morning mist</string>
+    <string name="background_sunlight">Sunlight</string>
+    <string name="background_night">Night paper</string>
+    <string name="background_stars">Starlight</string>
+    <string name="background_colors">Colors</string>
+    <string name="background_label">Background</string>
+    <string name="background_custom">Custom</string>
+    <string name="background_custom_number">Custom %1$d</string>
+    <string name="background_opacity">Background opacity</string>
+    <string name="background_blur">Background blur</string>
+    <string name="background_position">Position</string>
+    <string name="background_delete">Delete background</string>
+    <string name="background_inherited">Background: following global</string>
+    <string name="background_book_only">Background: this book only</string>
+    <string name="background_follow_global">Follow global</string>
+    <string name="background_make_global">Set as global</string>
+    <string name="background_reset">Restore solid background</string>
+    <string name="background_working">Processing image…</string>
+    <string name="background_position_hint">Drag to position · Pinch to zoom; save to apply</string>
+    <string name="background_reset_position">Reset position</string>
+    <string name="background_collapse">Collapse</string>
+    <string name="background_delete_hint">Deleting this image restores the solid background for every book and global setting using it.</string>
+    <string name="background_operation_failed">Unable to process background. Choose JPG, PNG or WebP (up to 24 MB). Up to 32 custom images can be saved.</string>
+    <string name="background_save_failed">Unable to save background. Please try again.</string>
+</resources>

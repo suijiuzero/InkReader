@@ -137,7 +137,9 @@ fun ReaderBottomBar(
     onTheme: () -> Unit,
     onSettings: () -> Unit,
     onTts: () -> Unit,
-    onSearch: () -> Unit
+    onSearch: () -> Unit,
+    themeExpanded: Boolean = false,
+    themePanel: (@Composable () -> Unit)? = null
 ) {
     val p = LocalInkPalette.current
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -148,6 +150,7 @@ fun ReaderBottomBar(
             .background(p.background)
     ) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.divider))
+        if (themePanel != null) { themePanel() } else {
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.Center,
@@ -170,13 +173,14 @@ fun ReaderBottomBar(
             onNext = onNextChapter,
             onSeek = onSeekChapter
         )
+        }
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.divider))
         Row(
             Modifier.fillMaxWidth().padding(top = 10.dp, bottom = bottomInset + 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             BarItem(R.drawable.ic_toc, stringResource(R.string.reader_toc), Modifier.weight(1f), onToc)
-            BarItem(R.drawable.ic_theme, stringResource(R.string.reader_theme), Modifier.weight(1f), onTheme)
+            BarItem(if (themeExpanded) R.drawable.ic_down else R.drawable.ic_theme, stringResource(if (themeExpanded) R.string.background_collapse else R.string.reader_theme), Modifier.weight(1f), onTheme)
             BarItem(R.drawable.ic_headphones, stringResource(R.string.reader_read_aloud), Modifier.weight(1f), onTts)
             BarItem(R.drawable.ic_search, stringResource(R.string.action_search), Modifier.weight(1f), onSearch)
             BarItem(R.drawable.ic_settings, stringResource(R.string.action_settings), Modifier.weight(1f), onSettings)

@@ -121,7 +121,7 @@ object DocumentImageChecks {
         val files = LinkedHashMap<String, ByteArray>()
         ZipInputStream(backup.inputStream()).use { zip -> while (true) { val entry = zip.nextEntry ?: break; files[entry.name] = zip.readBytes(); zip.closeEntry() } }
         val manifest = JSONObject(files.getValue("library.json").toString(Charsets.UTF_8))
-        check(manifest.getInt("version") == 3 && files.keys.any { it.startsWith("images/") })
+        check(manifest.getInt("version") == 4 && files.keys.any { it.startsWith("images/") })
         val imageKeys = files.keys.filter { it.startsWith("images/") }
         for (id in repo.books(ShelfSort.ADDED).map { it.id }) repo.deleteBook(id)
         check(File(context.filesDir, "images").listFiles().orEmpty().isEmpty())

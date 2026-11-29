@@ -24,6 +24,7 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
     }
     override fun onCreate(db: SQLiteDatabase) {
         createImportReceipts(db)
+        createReaderBackgrounds(db)
         db.execSQL(
             """
             CREATE TABLE books(
@@ -43,7 +44,8 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
               group_id INTEGER DEFAULT 0,
               cover_seed TEXT NOT NULL DEFAULT '',
               cover_style INTEGER NOT NULL DEFAULT -1,
-              cover_palette INTEGER NOT NULL DEFAULT -1
+              cover_palette INTEGER NOT NULL DEFAULT -1,
+              reader_background TEXT DEFAULT NULL
             )
             """.trimIndent()
         )
@@ -92,6 +94,11 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
         )
     }
 
+    private fun createReaderBackgrounds(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS reader_backgrounds(id TEXT PRIMARY KEY, created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS reader_background_default(id INTEGER PRIMARY KEY, config TEXT NOT NULL)")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         // 加列一律先查 PRAGMA 再 ALTER（幂等），并且**不吞异常**：
         // 升级期就该失败，而不是把版本号提上去、等到之后某次写库才抛 "no such column"。
@@ -117,6 +124,10 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
             addColumn(db, "books", "cover_style", "INTEGER NOT NULL DEFAULT -1")
             addColumn(db, "books", "cover_palette", "INTEGER NOT NULL DEFAULT -1")
             db.execSQL("UPDATE books SET cover_seed=lower(hex(randomblob(16))) WHERE cover_seed=''")
+        }
+        if (old < 7) {
+            addColumn(db, "books", "reader_background", "TEXT DEFAULT NULL")
+            createReaderBackgrounds(db)
         }
     }
 
@@ -505,6 +516,6 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
 
     companion object {
         private const val DB_NAME = "ink_reader.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
     }
 }
