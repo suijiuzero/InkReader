@@ -18,7 +18,7 @@
     <string name="shelf_new_blank_book">新建一本空白书籍</string>
     <string name="shelf_chapter_progress">%1$d 章 · 已读 %2$d%%</string>
     <plurals name="chapter_read_under_one">
-        <item quantity="other">%1$d 章 · 已读不足1%</item>
+        <item quantity="other">%1$d 章 · 已读不足1%%</item>
     </plurals>
     <string name="shelf_source_merged">合集</string>
     <string name="shelf_source_manual">手写</string>
