@@ -40,7 +40,10 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
               created INTEGER DEFAULT 0,
               progress REAL DEFAULT 0,
               cover_path TEXT DEFAULT '',
-              group_id INTEGER DEFAULT 0
+              group_id INTEGER DEFAULT 0,
+              cover_seed TEXT NOT NULL DEFAULT '',
+              cover_style INTEGER NOT NULL DEFAULT -1,
+              cover_palette INTEGER NOT NULL DEFAULT -1
             )
             """.trimIndent()
         )
@@ -109,6 +112,12 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
         }
         if (old < 4) addColumn(db, "chapters", "volume", "TEXT DEFAULT ''")
         if (old < 5) createImportReceipts(db)
+        if (old < 6) {
+            addColumn(db, "books", "cover_seed", "TEXT NOT NULL DEFAULT ''")
+            addColumn(db, "books", "cover_style", "INTEGER NOT NULL DEFAULT -1")
+            addColumn(db, "books", "cover_palette", "INTEGER NOT NULL DEFAULT -1")
+            db.execSQL("UPDATE books SET cover_seed=lower(hex(randomblob(16))) WHERE cover_seed=''")
+        }
     }
 
     /** 列不存在才加（ALTER 重复执行会抛 duplicate column name，这里先查一次避开） */
@@ -201,6 +210,9 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
             put("progress", b.progress.toDouble())
             put("cover_path", b.coverPath)
             put("group_id", b.groupId)
+            put("cover_seed", b.coverSeed.ifBlank { java.util.UUID.randomUUID().toString() })
+            put("cover_style", b.coverStyle)
+            put("cover_palette", b.coverPalette)
         }
         return writableDatabase.insertOrThrow("books", null, cv)
     }
@@ -209,6 +221,14 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
     fun updateBookCover(id: Long, coverPath: String) {
         val cv = ContentValues().apply { put("cover_path", coverPath) }
         writableDatabase.update("books", cv, "id=?", arrayOf(id.toString()))
+    }
+
+    fun updateCoverDesign(id: Long, seed: String, style: Int, palette: Int) {
+        require(seed.isNotBlank() && seed.length <= 128 && style in -1..5 && palette in -1..3)
+        val cv = ContentValues().apply {
+            put("cover_seed", seed); put("cover_style", style); put("cover_palette", palette)
+        }
+        check(writableDatabase.update("books", cv, "id=? AND cover_path=''", arrayOf(id.toString())) == 1)
     }
 
     fun updateBookMeta(id: Long, title: String, author: String) {
@@ -293,6 +313,9 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
             SourceType.valueOf(c.getString(c.getColumnIndexOrThrow("source")) ?: "TXT")
         }.getOrDefault(SourceType.TXT),
         coverHue = c.getInt(c.getColumnIndexOrThrow("hue")),
+        coverSeed = c.getString(c.getColumnIndexOrThrow("cover_seed")).orEmpty(),
+        coverStyle = c.getInt(c.getColumnIndexOrThrow("cover_style")),
+        coverPalette = c.getInt(c.getColumnIndexOrThrow("cover_palette")),
         coverPath = c.getColumnIndex("cover_path").let { i ->
             if (i >= 0) c.getString(i) ?: "" else ""
         },
@@ -482,6 +505,6 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
 
     companion object {
         private const val DB_NAME = "ink_reader.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
     }
 }

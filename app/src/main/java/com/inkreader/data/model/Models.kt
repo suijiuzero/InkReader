@@ -118,7 +118,11 @@ data class Book(
     val createdAt: Long = System.currentTimeMillis(),
     val progress: Float = 0f,
     /** 所属分组；0 表示未分组。一本书最多属于一个分组 */
-    val groupId: Long = 0L
+    val groupId: Long = 0L,
+    /** Persisted independently of the title and database id, including logical backups. */
+    val coverSeed: String = java.util.UUID.randomUUID().toString(),
+    val coverStyle: Int = -1,
+    val coverPalette: Int = -1
 ) {
     val displayProgress: Float
         get() = if (totalChars <= 0) 0f else progress.coerceIn(0f, 1f)

@@ -100,8 +100,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                 if (bookId == null) context.getSharedPreferences("ink_prefs", Context.MODE_PRIVATE).all.forEach { (key, value) ->
                     if (key in preferenceKeys && value != null) preferences.put(key, JSONObject().put("type", value.javaClass.simpleName).put("value", value))
                 }
-                val manifest = JSONObject().put("format", "ink-reader-library").put("version",
-                    if (entries.keys().asSequence().any { it.startsWith("images/") }) 2 else 1).put("books", books)
+                val manifest = JSONObject().put("format", "ink-reader-library").put("version", 3).put("books", books)
                     .put("groups", if (bookId == null) rows("groups", "ORDER BY sort_order,id") else
                         rows("groups", "WHERE id=?", arrayOf(books.getJSONObject(0).optLong("group_id").toString())))
                     .put("preferences", preferences).put("files", entries).toString().toByteArray()
@@ -145,7 +144,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                 }
             }
             val manifest = JSONObject(File(staging, "library.json").readText())
-            require(manifest.getString("format") == "ink-reader-library" && manifest.getInt("version") in 1..2)
+            require(manifest.getString("format") == "ink-reader-library" && manifest.getInt("version") in 1..3)
             val expectedFiles = manifest.getJSONObject("files")
             require(expectedFiles.keys().asSequence().toSet() == hashes.keys - "library.json")
             expectedFiles.keys().forEach { name -> val expected = expectedFiles.getJSONObject(name)
@@ -174,6 +173,10 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                     val metadata = JSONObject(book.toString())
                     listOf("chapters", "marks", "archive_cover", "archive_notes").forEach { metadata.remove(it) }
                     val content = values(metadata, "books").apply { put("group_id", groupMap[book.optLong("group_id")] ?: 0L); put("cover_path", "") }
+                    // Older archives have no seed; derive it from their original identity once,
+                    // before restore assigns a new database id. Future archives persist it.
+                    if (book.optString("cover_seed").isBlank()) content.put("cover_seed",
+                        "legacy:$old:${book.optLong("created")}:${book.optInt("hue")}")
                     val id = if (replaceBook != null) {
                         obsolete += db.chaptersOf(replaceBook).map { it.fileName }; obsoleteCover = db.getBook(replaceBook)!!.coverPath
                         db.writableDatabase.delete("chapters", "book_id=?", arrayOf(replaceBook.toString()))

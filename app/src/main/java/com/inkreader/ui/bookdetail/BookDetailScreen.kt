@@ -88,6 +88,7 @@ import com.inkreader.ui.component.BookCover
 import com.inkreader.ui.component.CardShape
 import com.inkreader.ui.component.CoverCache
 import com.inkreader.ui.component.CoverCropDialog
+import com.inkreader.ui.component.CoverDesignDialog
 import com.inkreader.ui.component.InkButton
 import com.inkreader.ui.component.InkDialogShell
 import com.inkreader.ui.component.InkIcon
@@ -154,6 +155,7 @@ fun BookDetailScreen(
     val dragMaxSpeed = with(LocalDensity.current) { 15.dp.toPx() }
 
     var editingInfo by remember { mutableStateOf(false) }
+    var designingCover by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Chapter?>(null) }
     var deleting by remember { mutableStateOf<Chapter?>(null) }
     // 分卷：折叠状态、卷菜单、卷重命名/删除、长按拖动
@@ -547,6 +549,11 @@ fun BookDetailScreen(
                             }
                             MenuRow(R.drawable.ic_page, stringResource(R.string.detail_import_cover)) {
                                 showMore = false; launchCoverPicker()
+                            }
+                            if (book?.coverPath?.isEmpty() == true) {
+                                MenuRow(R.drawable.ic_theme, stringResource(R.string.cover_design)) {
+                                    showMore = false; designingCover = true
+                                }
                             }
                             if ((book?.coverPath ?: "").isNotBlank()) {
                                 MenuRow(R.drawable.ic_theme, stringResource(R.string.detail_restore_default_cover)) {
@@ -1010,6 +1017,17 @@ fun BookDetailScreen(
                     Spacer(Modifier.height(4.dp))
                     Text(stringResource(format.hint), style = InkType.Caption, color = p.textSecondary)
                 }
+            }
+        }
+    }
+
+    if (designingCover && book != null) {
+        CoverDesignDialog(book!!, onDismiss = { designingCover = false }) { design ->
+            designingCover = false
+            container.library.launchMutation(scope) {
+                container.repo.updateCoverDesign(bookId, design.coverSeed, design.coverStyle, design.coverPalette)
+                container.library.refresh()
+                reload()
             }
         }
     }

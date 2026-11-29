@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cover_design">標準表紙のデザイン</string>
+    <string name="cover_style_classic">古典</string>
+    <string name="cover_style_modern">モダン</string>
+    <string name="cover_style_minimal">ミニマル</string>
+    <string name="cover_style_cosmic">幻想</string>
+    <string name="cover_style_ink">水墨</string>
+    <string name="cover_style_vintage">クラシック装丁</string>
+    <string name="cover_palette">配色</string>
+    <string name="cover_shuffle">ランダムに変更</string>
+    <string name="cover_design_hint">保存すると標準表紙に反映されます。</string>
+</resources>

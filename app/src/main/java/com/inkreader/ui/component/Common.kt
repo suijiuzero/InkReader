@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -301,92 +302,49 @@ fun InkLoading(modifier: Modifier = Modifier) {
 
 // ==================== 自动生成封面 ====================
 
-/**
- * 没有封面图时用书名生成一张现代风封面：
- * 色相由书名稳定哈希得出，明快的莫兰迪色渐变 + 居中的大号首字（无衬线半粗），
- * 底部压书名与作者。字号随卡片实际宽度缩放，网格 / 列表 / 详情页共用一套。
- */
+/** Image covers remain untouched; only missing covers use locally generated artwork. */
 @Composable
 fun BookCover(book: Book, modifier: Modifier = Modifier) {
-    // 有自定义封面就直接用图，否则回落到按书名生成的封面
+    if (book.coverPath.isBlank()) {
+        GeneratedBookCover(book, modifier)
+        return
+    }
     val ctx = LocalContext.current
     val coverVersion = CoverCache.version
-    val custom = produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, book.coverPath, coverVersion) {
-        value = withContext(Dispatchers.IO) { CoverCache.load(ctx, book.coverPath) }
-    }.value
-
+    val identity = book.coverPath to coverVersion
+    val loaded = produceState<Pair<Pair<String, Int>, androidx.compose.ui.graphics.ImageBitmap?>?>(null, identity) {
+        value = identity to withContext(Dispatchers.IO) { CoverCache.load(ctx, book.coverPath) }
+    }.value?.takeIf { it.first == identity }
+    if (loaded == null) {
+        Box(modifier.clip(CardShape).background(Color(0xFF1B1E24)))
+        return
+    }
+    val custom = loaded.second
     if (custom != null) {
-        Box(
-            modifier
-                .clip(CardShape)
-                .background(Color(0xFF1B1E24))
-                .border(1.dp, Color(0x1AFFFFFF), CardShape)
-        ) {
-            Image(
-                bitmap = custom,
-                contentDescription = book.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+        Box(modifier.clip(CardShape).background(Color(0xFF1B1E24))
+            .border(1.dp, Color(0x1AFFFFFF), CardShape)) {
+            Image(bitmap = custom, contentDescription = book.title, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize())
         }
         return
     }
+    GeneratedBookCover(book, modifier)
+}
 
-    val hue = book.coverHue.toFloat().mod(360f)
-    val base = Color.hsv(hue, 0.40f, 0.68f)
-    val deep = Color.hsv(hue, 0.54f, 0.44f)
-    val firstChar = book.title.trim().firstOrNull()?.toString() ?: stringResource(R.string.cover_fallback_char)
-
-    BoxWithConstraints(
-        modifier = modifier
-            .clip(CardShape)
-            .background(Brush.linearGradient(listOf(base, deep)))
-            .border(1.dp, Color(0x1AFFFFFF), CardShape)
-    ) {
-        val w = maxWidth
-        // 右上角柔光，避免整块纯色发闷
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(Color(0x33FFFFFF), Color.Transparent),
-                        radius = w.value * 1.1f
-                    )
-                )
-        )
-        Column(Modifier.fillMaxSize().padding(w * 0.10f)) {
-            Text(
-                text = firstChar,
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = (w.value * 0.34f).sp,
-                lineHeight = (w.value * 0.42f).sp,
-                color = Color(0xF2FFFFFF)
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = book.title,
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Medium,
-                fontSize = (w.value * 0.105f).sp,
-                lineHeight = (w.value * 0.15f).sp,
-                color = Color(0xE6FFFFFF),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (book.author.isNotBlank()) {
-                Spacer(Modifier.height(w * 0.035f))
-                Text(
-                    text = book.author,
-                    fontFamily = FontFamily.SansSerif,
-                    fontSize = (w.value * 0.085f).sp,
-                    color = Color(0x99FFFFFF),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+/** Also used by the designer, without loading or replacing a user's image cover. */
+@Composable
+fun GeneratedBookCover(book: Book, modifier: Modifier = Modifier) {
+    val identity = GeneratedCover.key(book)
+    val artwork = produceState<Triple<GeneratedCover.Key, androidx.compose.ui.graphics.ImageBitmap, Color>?>(null, identity) {
+        value = withContext(Dispatchers.Default) {
+            val bitmap = GeneratedCover.load(book)
+            Triple(identity, bitmap.asImageBitmap(), Color(bitmap.getPixel(bitmap.width - 1, 1)))
         }
+    }.value?.takeIf { it.first == identity }
+    Box(modifier.clip(RoundedCornerShape(5.dp)).background(
+        artwork?.third ?: Color(0xFFDBDFD3))) {
+        if (artwork != null) Image(bitmap = artwork.second, contentDescription = book.title,
+            contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
     }
 }
 

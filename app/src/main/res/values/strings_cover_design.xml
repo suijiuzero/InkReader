@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cover_design">设计默认封面</string>
+    <string name="cover_style_classic">古典典籍</string>
+    <string name="cover_style_modern">现代文学</string>
+    <string name="cover_style_minimal">极简艺术</string>
+    <string name="cover_style_cosmic">幻想文学</string>
+    <string name="cover_style_ink">东方水墨</string>
+    <string name="cover_style_vintage">复古藏书</string>
+    <string name="cover_palette">配色</string>
+    <string name="cover_shuffle">随机换一款</string>
+    <string name="cover_design_hint">仅改变默认封面；保存后生效。</string>
+</resources>

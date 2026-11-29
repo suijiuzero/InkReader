@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cover_design">Design default cover</string>
+    <string name="cover_style_classic">Classic</string>
+    <string name="cover_style_modern">Modern</string>
+    <string name="cover_style_minimal">Minimal</string>
+    <string name="cover_style_cosmic">Cosmic</string>
+    <string name="cover_style_ink">Ink landscape</string>
+    <string name="cover_style_vintage">Vintage</string>
+    <string name="cover_palette">Palette</string>
+    <string name="cover_shuffle">Try another cover</string>
+    <string name="cover_design_hint">Changes apply to the default cover after saving.</string>
+</resources>

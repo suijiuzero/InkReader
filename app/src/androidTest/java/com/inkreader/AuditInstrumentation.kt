@@ -215,6 +215,9 @@ class AuditInstrumentation : Instrumentation() {
                 val report = CodeAuditChecks.run(this, isolated)
                 results.putString("stream", report.toString(2)); finish(if (report.getInt("failed") == 0) -1 else 0, results); return
             }
+            if (auditArguments?.getString("generatedCovers") == "true") {
+                results.putString("stream", GeneratedCoverChecks.run(this, isolated)); finish(-1, results); return
+            }
             if (auditArguments?.getString("shelfHome") == "true") {
                 results.putString("stream", ShelfHomeChecks.run(this, isolated)); finish(-1, results); return
             }

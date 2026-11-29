@@ -1827,6 +1827,10 @@ class BookRepository(context: Context) {
         files.deleteCover(previous)
     }
 
+    suspend fun updateCoverDesign(bookId: Long, seed: String, style: Int, palette: Int) = bookWrite(bookId) {
+        db.updateCoverDesign(bookId, seed, style, palette)
+    }
+
     // ==================== 标记 ====================
 
     suspend fun marks(bookId: Long, chapterIndex: Int = -1): List<Mark> =
