@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -46,6 +47,8 @@ import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
+import com.inkreader.ui.theme.groupCoverBackground
+import com.inkreader.ui.theme.groupCoverBorder
 
 /** Group preview adapts to its members and the active theme. */
 @Composable
@@ -53,13 +56,13 @@ fun GroupCover(books: List<Book>, modifier: Modifier = Modifier) {
     val p = LocalInkPalette.current
     val shown = books.take(4)
     androidx.compose.foundation.layout.BoxWithConstraints(
-        modifier.clip(CardShape).background(p.surfaceHigh).border(1.dp, p.divider, CardShape),
+        modifier.clip(CardShape).background(groupCoverBackground(p)).border(1.dp, groupCoverBorder(p), CardShape),
         contentAlignment = Alignment.Center
     ) {
         val inset = maxWidth * .08f
         val shift = maxWidth * .12f
         when (shown.size) {
-            0 -> InkIcon(R.drawable.ic_folder, null, tint = p.textSecondary, size = 24)
+            0 -> InkIcon(R.drawable.ic_folder, null, tint = lerp(p.textSecondary, p.accent, 0.25f), size = 24)
             1 -> BookCover(shown[0], Modifier.fillMaxWidth(.64f).aspectRatio(.70f))
             2 -> {
                 BookCover(shown[1], Modifier.fillMaxWidth(.56f).aspectRatio(.70f)

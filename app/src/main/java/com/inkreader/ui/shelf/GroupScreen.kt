@@ -69,6 +69,8 @@ import com.inkreader.ui.component.InkIconButton
 import com.inkreader.ui.component.InkProgress
 import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.component.dangerColor
+import com.inkreader.ui.component.formatBookChapterReadMeta
+import com.inkreader.ui.component.formatReadPercentLabel
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
 import kotlinx.coroutines.CancellationException
@@ -262,7 +264,7 @@ fun GroupScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = pluralStringResource(R.plurals.group_book_meta, b.totalChapters, b.totalChapters, (b.displayProgress * 100).toInt()),
+                                text = formatBookChapterReadMeta(b, R.plurals.group_book_meta),
                                 style = InkType.Caption.copy(fontSize = 11.sp),
                                 color = p.textFaint
                             )
@@ -496,7 +498,7 @@ private fun GroupBookCard(
         InkProgress(book.displayProgress, Modifier.fillMaxWidth().padding(horizontal = 2.dp))
         Spacer(Modifier.height(3.dp))
         Text(
-            text = stringResource(R.string.label_read_percent, (book.displayProgress * 100).toInt()),
+            text = formatReadPercentLabel(book),
             style = InkType.Caption.copy(fontSize = 9.5.sp),
             color = p.textFaint,
             modifier = Modifier.padding(horizontal = 2.dp)

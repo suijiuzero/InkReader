@@ -100,6 +100,7 @@ import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.component.InkTopBar
 import com.inkreader.ui.component.SectionLabel
 import com.inkreader.ui.component.dangerColor
+import com.inkreader.ui.component.formatReadPercentLabel
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
 import com.inkreader.data.repo.BookRepository.ChapterSortResult
@@ -716,10 +717,7 @@ fun BookDetailScreen(
                                             InkProgress(b.displayProgress, Modifier.fillMaxWidth())
                                             Spacer(Modifier.height(6.dp))
                                             Text(
-                                                text = stringResource(
-                                                    R.string.label_read_percent,
-                                                    (b.displayProgress * 100).toInt()
-                                                ),
+                                                text = formatReadPercentLabel(b),
                                                 style = InkType.Caption.copy(
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Medium

@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkreader.R
 import com.inkreader.data.model.Book
+import com.inkreader.data.model.hasStartedReading
+import com.inkreader.data.model.isUnderOnePercent
 import com.inkreader.tts.TtsService
 import com.inkreader.tts.TtsState
 import com.inkreader.ui.theme.InkType
@@ -623,3 +626,23 @@ fun InkTextField(
         )
     )
 }
+
+@Composable
+fun formatProgressText(progress: Float, started: Boolean): String =
+    if (isUnderOnePercent(progress, started)) stringResource(R.string.progress_under_one)
+    else "${(progress.coerceIn(0f, 1f) * 100).toInt()}%"
+
+@Composable
+fun formatReadPercentLabel(book: Book): String =
+    if (book.isUnderOnePercent()) stringResource(R.string.label_read_under_one)
+    else stringResource(R.string.label_read_percent, (book.displayProgress * 100).toInt())
+
+@Composable
+fun formatChapterReadMeta(chapters: Int, progress: Float, started: Boolean, normalRes: Int, plural: Boolean = true): String =
+    if (isUnderOnePercent(progress, started)) pluralStringResource(R.plurals.chapter_read_under_one, chapters, chapters)
+    else if (plural) pluralStringResource(normalRes, chapters, chapters, (progress.coerceIn(0f, 1f) * 100).toInt())
+    else stringResource(normalRes, chapters, (progress.coerceIn(0f, 1f) * 100).toInt())
+
+@Composable
+fun formatBookChapterReadMeta(book: Book, normalRes: Int, plural: Boolean = true): String =
+    formatChapterReadMeta(book.totalChapters, book.displayProgress, book.hasStartedReading(), normalRes, plural)

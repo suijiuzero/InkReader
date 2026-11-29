@@ -106,7 +106,8 @@ object ShelfHomeChecks {
             }
             runBlocking { container.repo.updateProgress(recent, 0, 0, 0f) }
             render(ReaderTheme.PAPER)
-            await("Zero progress absent") { find("0%") != null }
+            await("Under-one-percent progress absent") { find(label(R.string.progress_under_one)) != null }
+            await("Unread zero progress absent") { find(context.getString(R.string.shelf_chapter_progress, 1, 0)) != null }
             capture("paper-zero")
             val progressNode = visible().firstOrNull { it.rangeInfo?.current == 0f } ?: error("Zero progress indicator missing")
             val bounds = android.graphics.Rect().also(progressNode::getBoundsInScreen)
@@ -142,6 +143,17 @@ object ShelfHomeChecks {
             // Show every group size together to inspect layout and theme colors.
             val members = runBlocking { container.repo.books(ShelfSort.TITLE) }
             for (theme in ReaderTheme.entries) {
+                val p = when (theme) {
+                    ReaderTheme.MIST -> InkMist
+                    ReaderTheme.PAPER -> InkPaper
+                    ReaderTheme.GREEN -> InkGreen
+                    ReaderTheme.INK -> InkDark
+                    ReaderTheme.NIGHT -> InkNight
+                }
+                val bg = groupCoverBackground(p)
+                check(bg != androidx.compose.ui.graphics.Color.White && bg != p.background && bg != p.surface) {
+                    "GroupCover background must adapt to theme $theme"
+                }
                 runner.runOnMainSync {
                     activity.setContent { InkTheme(readerTheme = theme) {
                         Column(Modifier.fillMaxSize().background(LocalInkPalette.current.background).padding(16.dp),

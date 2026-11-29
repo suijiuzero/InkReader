@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkreader.R
 import com.inkreader.data.model.Book
+import com.inkreader.data.model.hasStartedReading
 import com.inkreader.ui.component.*
 import com.inkreader.ui.theme.LocalInkPalette
 
@@ -54,7 +55,7 @@ internal fun ShelfHomeHeader(recent: Book?, count: Int, filter: ShelfFilter, onF
                                 strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
                                 gapSize = 0.dp, drawStopIndicator = {})
                             Spacer(Modifier.width(10.dp))
-                            Text("${(recent.displayProgress * 100).toInt()}%", color = p.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
+                            Text(formatProgressText(recent.displayProgress, recent.hasStartedReading()), color = p.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
                         }
                         Text(stringResource(R.string.shelf_resume_action), color = p.accent,
                             fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp)

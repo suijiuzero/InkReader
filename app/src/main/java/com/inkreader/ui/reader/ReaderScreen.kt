@@ -132,6 +132,7 @@ import com.inkreader.ui.component.InkLoading
 import com.inkreader.ui.component.InkProgress
 import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.component.MiniTtsBar
+import com.inkreader.ui.component.formatProgressText
 import com.inkreader.ui.theme.HighlightColors
 import com.inkreader.ui.theme.InkPalette
 import com.inkreader.ui.theme.InkTheme
@@ -2244,8 +2245,9 @@ private fun PageFooterBar(
             }
             val hasPageCount = pageNo > 0 && total > 0
             val percent = if (hasPageCount) pageNo.toFloat() / total else fallbackProgress
+            val percentText = formatProgressText(percent, started = true)
             Text(
-                text = if (hasPageCount) "$pageNo/$total  ${(percent * 100).toInt()}%" else "${(percent * 100).toInt()}%",
+                text = if (hasPageCount) "$pageNo/$total  $percentText" else percentText,
                 style = InkType.Caption.copy(fontSize = 10.sp),
                 color = p.textSecondary,
                 maxLines = 1,

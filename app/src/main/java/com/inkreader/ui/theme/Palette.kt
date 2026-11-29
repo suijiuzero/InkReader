@@ -3,6 +3,7 @@ package com.inkreader.ui.theme
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 
 /**
  * 五套阅读主题：月白 / 纸白 / 护眼 / 深墨 / 纯黑。
@@ -117,3 +118,13 @@ val HighlightColors = listOf(
     Color(0x59C08BE0),  // 藕紫
     Color(0x5985C878)   // 苔绿
 )
+
+/** 分组封面容器底色：浅色主题去除死白容器感、深色主题保持层级通透，与各主题底色和强调色统一 */
+fun groupCoverBackground(p: InkPalette): Color = if (p.isDark) {
+    lerp(p.surfaceHigh, p.accent, 0.08f)
+} else {
+    lerp(lerp(p.background, p.textPrimary, 0.05f), p.accent, 0.06f)
+}
+
+fun groupCoverBorder(p: InkPalette): Color =
+    lerp(p.divider, p.accent, if (p.isDark) 0.14f else 0.12f)

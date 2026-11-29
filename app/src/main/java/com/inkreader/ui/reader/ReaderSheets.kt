@@ -83,6 +83,7 @@ import com.inkreader.ui.component.InkProgress
 import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.component.SectionLabel
+import com.inkreader.ui.component.formatChapterReadMeta
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
 import com.inkreader.ui.theme.paletteFor
@@ -385,11 +386,11 @@ fun TocDrawer(
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = pluralStringResource(
-                            R.plurals.sheets_toc_summary,
-                            session.chapters.size,
-                            session.chapters.size,
-                            (session.bookProgress() * 100).toInt()
+                        text = formatChapterReadMeta(
+                            chapters = session.chapters.size,
+                            progress = session.bookProgress(),
+                            started = true,
+                            normalRes = R.plurals.sheets_toc_summary,
                         ),
                         style = InkType.Caption.copy(fontSize = 11.sp),
                         color = p.textFaint,

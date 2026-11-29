@@ -44,6 +44,8 @@
 
     <string name="label_chapter_n">Chapter %1$d</string>
     <string name="label_read_percent">%1$d%% read</string>
+    <string name="label_read_under_one">&lt;1% read</string>
+    <string name="progress_under_one">&lt;1%</string>
 
     <!-- ==================== TTS bar / notification ==================== -->
     <string name="tts_paused">Paused</string>

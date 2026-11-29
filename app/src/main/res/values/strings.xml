@@ -43,6 +43,8 @@
     <string name="label_chapter_n">第 %1$d 章</string>
     <!-- 已读 N% -->
     <string name="label_read_percent">已读 %1$d%%</string>
+    <string name="label_read_under_one">已读不足1%</string>
+    <string name="progress_under_one">不足1%</string>
 
     <!-- ==================== 朗读悬浮条 / 通知 ==================== -->
     <string name="tts_paused">已暂停</string>

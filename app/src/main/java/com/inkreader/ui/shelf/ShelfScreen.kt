@@ -84,6 +84,7 @@ import com.inkreader.data.model.ShelfSort
 import com.inkreader.data.model.ShelfView
 import com.inkreader.data.model.SplitMode
 import com.inkreader.data.model.SplitOptions
+import com.inkreader.data.model.hasStartedReading
 import com.inkreader.data.repo.BookRepository
 import com.inkreader.ui.component.BookCover
 import com.inkreader.ui.component.CardShape
@@ -101,6 +102,8 @@ import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.component.InkTopBar
 import com.inkreader.ui.component.SectionLabel
 import com.inkreader.ui.component.dangerColor
+import com.inkreader.ui.component.formatBookChapterReadMeta
+import com.inkreader.ui.component.formatProgressText
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
 import kotlinx.coroutines.Dispatchers
@@ -725,7 +728,7 @@ private fun BookGrid(
                     )
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        text = stringResource(R.string.shelf_chapter_progress, b.totalChapters, (b.displayProgress * 100).toInt()),
+                        text = formatBookChapterReadMeta(b, R.string.shelf_chapter_progress, plural = false),
                         style = InkType.Caption.copy(fontSize = 10.sp),
                         color = p.textFaint,
                         maxLines = 2,
@@ -829,7 +832,7 @@ private fun BookList(
                         InkProgress(b.displayProgress, Modifier.weight(1f))
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "${(b.displayProgress * 100).toInt()}%",
+                            text = formatProgressText(b.displayProgress, b.hasStartedReading()),
                             style = InkType.Caption.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                             color = p.accent
                         )

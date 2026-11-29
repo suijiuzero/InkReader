@@ -41,6 +41,8 @@
 
     <string name="label_chapter_n">第%1$d章</string>
     <string name="label_read_percent">読了 %1$d%%</string>
+    <string name="label_read_under_one">読了 1%未満</string>
+    <string name="progress_under_one">1%未満</string>
 
     <!-- ==================== 読み上げバー / 通知 ==================== -->
     <string name="tts_paused">一時停止中</string>

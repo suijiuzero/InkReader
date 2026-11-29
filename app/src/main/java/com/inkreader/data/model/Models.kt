@@ -128,6 +128,16 @@ data class Book(
         get() = if (totalChars <= 0) 0f else progress.coerceIn(0f, 1f)
 }
 
+fun Book.hasStartedReading(): Boolean =
+    lastReadAt > 0L || displayProgress > 0f || lastChapterIndex > 0 || lastCharOffset > 0
+
+fun isUnderOnePercent(progress: Float, started: Boolean): Boolean {
+    val clamped = progress.coerceIn(0f, 1f)
+    return started && clamped < 1f && (clamped * 100).toInt() == 0
+}
+
+fun Book.isUnderOnePercent(): Boolean = isUnderOnePercent(displayProgress, hasStartedReading())
+
 /** 书架分组 */
 data class BookGroup(
     val id: Long = 0,
