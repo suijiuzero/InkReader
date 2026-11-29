@@ -6,6 +6,11 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -57,7 +62,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -162,7 +166,13 @@ fun ShelfScreen(
     onPickFiles: (() -> Unit)? = null
 ) {
     val lib = container.library
-    val entries = remember(lib.books, lib.groups, lib.sort) { shelfEntries(lib.books, lib.groups, lib.sort) }
+    var filter by rememberSaveable { mutableStateOf(ShelfFilter.ALL) }
+    val entries = remember(lib.books, lib.groups, lib.sort, filter) {
+        filteredShelfEntries(lib.books, lib.groups, lib.sort, filter)
+    }
+    val recent = remember(lib.books) { latestReadBook(lib.books) }
+    var addExpanded by remember { mutableStateOf(false) }
+    BackHandler(addExpanded) { addExpanded = false }
     val p = LocalInkPalette.current
     val ctx = LocalContext.current
     val selected = remember { mutableStateListOf<Long>() }
@@ -334,22 +344,28 @@ fun ShelfScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(p.background)) {
-        InkTopBar(
-            title = stringResource(R.string.app_name),
-            subtitle = if (entries.isEmpty()) stringResource(R.string.shelf_empty_subtitle)
-            else pluralStringResource(R.plurals.shelf_count_hint, lib.books.size, lib.books.size),
-            actions = {
-                InkIconButton(R.drawable.ic_search, stringResource(R.string.shelf_search_books), { onOpenSearch() })
-                InkIconButton(
-                    res = if (lib.view == ShelfView.GRID) R.drawable.ic_list else R.drawable.ic_grid,
-                    contentDescription = stringResource(R.string.shelf_toggle_view),
-                    onClick = {
-                        lib.applyView(if (lib.view == ShelfView.GRID) ShelfView.LIST else ShelfView.GRID)
-                    }
-                )
+    LaunchedEffect(selected.size) { if (selected.isNotEmpty()) addExpanded = false }
+    val header: @Composable () -> Unit = {
+        ShelfHomeHeader(recent, lib.books.size, filter,
+            onFilter = {
+                if (filter != it) {
+                    selected.clear(); filter = it; addExpanded = false
+                    scope.launch { gridState.scrollToItem(0); listState.scrollToItem(0) }
+                }
+            },
+            onContinue = { if (it.id != lib.resplitBookId) onOpenBook(it.id, -1, 0) else lib.showResplitProgress() },
+            sortControl = {
                 Box {
-                    InkIconButton(R.drawable.ic_sort, stringResource(R.string.action_sort), { showSortMenu = true })
+                    val sortLabel = stringResource(when (lib.sort) {
+                        ShelfSort.RECENT -> R.string.shelf_sort_recent
+                        ShelfSort.ADDED -> R.string.shelf_sort_added
+                        ShelfSort.TITLE -> R.string.shelf_sort_title
+                        ShelfSort.PROGRESS -> R.string.shelf_sort_progress
+                    })
+                    val sortDescription = stringResource(R.string.action_sort)
+                    Text("$sortLabel ⌄", color = p.textSecondary, fontSize = 13.sp,
+                        modifier = Modifier.semantics { contentDescription = sortDescription }
+                            .clip(RoundedCornerShape(12.dp)).clickable { showSortMenu = true }.padding(12.dp))
                     DropdownMenu(
                         expanded = showSortMenu,
                         onDismissRequest = { showSortMenu = false },
@@ -381,6 +397,22 @@ fun ShelfScreen(
                         }
                     }
                 }
+            })
+    }
+
+    Column(Modifier.fillMaxSize().background(p.background)) {
+        InkTopBar(
+            title = stringResource(R.string.app_name),
+            subtitle = stringResource(R.string.shelf_library_subtitle),
+            actions = {
+                InkIconButton(R.drawable.ic_search, stringResource(R.string.shelf_search_books), { onOpenSearch() })
+                InkIconButton(
+                    res = if (lib.view == ShelfView.GRID) R.drawable.ic_list else R.drawable.ic_grid,
+                    contentDescription = stringResource(R.string.shelf_toggle_view),
+                    onClick = {
+                        lib.applyView(if (lib.view == ShelfView.GRID) ShelfView.LIST else ShelfView.GRID)
+                    }
+                )
                 Box {
                     InkIconButton(R.drawable.ic_more, stringResource(R.string.action_more), { showMoreMenu = true })
                     DropdownMenu(
@@ -389,16 +421,6 @@ fun ShelfScreen(
                         containerColor = p.surfaceHigh,
                         tonalElevation = 0.dp
                     ) {
-                        DropdownMenuItem(
-                            leadingIcon = { InkIcon(R.drawable.ic_import, null, tint = p.textSecondary, size = 18) },
-                            text = { Text(stringResource(R.string.shelf_import_docs), color = p.textPrimary, fontSize = 14.sp) },
-                            onClick = { showMoreMenu = false; launchPicker() }
-                        )
-                        DropdownMenuItem(
-                            leadingIcon = { InkIcon(R.drawable.ic_edit, null, tint = p.textSecondary, size = 18) },
-                            text = { Text(stringResource(R.string.shelf_new_book), color = p.textPrimary, fontSize = 14.sp) },
-                            onClick = { showMoreMenu = false; showNewBookDialog = true }
-                        )
                         DropdownMenuItem(
                             leadingIcon = { InkIcon(R.drawable.ic_settings, null, tint = p.textSecondary, size = 18) },
                             text = { Text(stringResource(R.string.action_settings), color = p.textPrimary, fontSize = 14.sp) },
@@ -449,22 +471,17 @@ fun ShelfScreen(
         Box(Modifier.fillMaxSize()) {
             when {
                 lib.loading && lib.books.isEmpty() -> InkLoading()
-                entries.isEmpty() -> EmptyState(
+                lib.books.isEmpty() && lib.groups.isEmpty() -> EmptyState(
                     iconRes = R.drawable.ic_book,
                     title = stringResource(R.string.shelf_empty_title),
                     hint = stringResource(R.string.shelf_empty_hint),
-                    action = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            InkButton(stringResource(R.string.shelf_import_docs), { launchPicker() }, iconRes = R.drawable.ic_import)
-                            Spacer(Modifier.height(6.dp))
-                            InkTextButton(stringResource(R.string.shelf_new_blank_book)) { showNewBookDialog = true }
-                        }
-                    }
+
                 )
 
                 lib.view == ShelfView.GRID -> BookGrid(
                     state = gridState,
                     entries = entries,
+                    header = header,
                     selected = selected,
                     onOpen = { b -> if (b.id != lib.resplitBookId) onOpenBook(b.id, -1, 0) else lib.showResplitProgress() },
                     onLongPress = { b ->
@@ -477,6 +494,7 @@ fun ShelfScreen(
                 else -> BookList(
                     state = listState,
                     entries = entries,
+                    header = header,
                     selected = selected,
                     onOpen = { b -> if (b.id != lib.resplitBookId) onOpenBook(b.id, -1, 0) else lib.showResplitProgress() },
                     onLongPress = { b ->
@@ -487,21 +505,13 @@ fun ShelfScreen(
                 )
             }
 
-            // 浮动操作
-            if (selected.isEmpty() && lib.books.isNotEmpty()) {
-                Row(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(
-                            end = 18.dp,
-                            bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 18.dp
-                        ),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FloatingAction(R.drawable.ic_edit, stringResource(R.string.action_new)) { showNewBookDialog = true }
-                    Spacer(Modifier.width(10.dp))
-                    FloatingAction(R.drawable.ic_import, stringResource(R.string.action_import), primary = true) { launchPicker() }
-                }
+            if (selected.isEmpty()) {
+                if (addExpanded) Box(Modifier.fillMaxSize().background(p.scrim).clickable { addExpanded = false })
+                ShelfAddMenu(addExpanded, { addExpanded = !addExpanded },
+                    onNew = { addExpanded = false; showNewBookDialog = true },
+                    onImport = { addExpanded = false; launchPicker() },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp,
+                        bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 18.dp))
             }
 
             // 多选操作条
@@ -637,42 +647,12 @@ fun ShelfScreen(
     }
 }
 
-@Composable
-private fun FloatingAction(
-    icon: Int,
-    label: String,
-    primary: Boolean = false,
-    onClick: () -> Unit
-) {
-    val p = LocalInkPalette.current
-    val shape = RoundedCornerShape(999.dp)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .shadow(if (primary) 12.dp else 6.dp, shape, clip = false)
-            .clip(shape)
-            .background(if (primary) p.accent else p.surface)
-            .border(1.dp, if (primary) Color.Transparent else p.divider, shape)
-            .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 12.dp)
-    ) {
-        InkIcon(icon, label, tint = if (primary) Color.White else p.accent, size = 17)
-        Spacer(Modifier.width(7.dp))
-        Text(
-            text = label,
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp,
-            color = if (primary) Color.White else p.textPrimary
-        )
-    }
-}
-
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun BookGrid(
     state: LazyGridState,
     entries: List<ShelfEntry>,
+    header: @Composable () -> Unit,
     selected: List<Long>,
     onOpen: (Book) -> Unit,
     onLongPress: (Book) -> Unit,
@@ -689,6 +669,10 @@ private fun BookGrid(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
+        item(key = "shelf_header", span = { GridItemSpan(maxLineSpan) }) { header() }
+        if (entries.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+            Text(stringResource(R.string.shelf_filter_empty), color = p.textSecondary, modifier = Modifier.padding(vertical = 24.dp))
+        }
         items(entries, key = { it.key }) { entry ->
             if (entry is ShelfEntry.Group) {
                 GroupCard(group = entry.group, books = entry.books) { onOpenGroup(entry.group.id) }
@@ -699,17 +683,16 @@ private fun BookGrid(
             Column(
                 Modifier
                     .clip(CardShape)
-                    .background(p.surface)
                     .border(
                         1.dp,
-                        if (isSelected) p.accent else p.divider,
+                        if (isSelected) p.accent else Color.Transparent,
                         CardShape
                     )
                     .combinedClickable(
                         onClick = { if (selected.isNotEmpty()) onLongPress(b) else onOpen(b) },
                         onLongClick = { onLongPress(b) }
                     )
-                    .padding(6.dp)
+                    .padding(0.dp)
             ) {
                 Box {
                     BookCover(
@@ -737,17 +720,15 @@ private fun BookGrid(
                         fontWeight = FontWeight.Medium,
                         fontSize = 12.5.sp,
                         color = p.textPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(7.dp))
-                    InkProgress(b.displayProgress, Modifier.fillMaxWidth())
                     Spacer(Modifier.height(5.dp))
                     Text(
                         text = stringResource(R.string.shelf_chapter_progress, b.totalChapters, (b.displayProgress * 100).toInt()),
                         style = InkType.Caption.copy(fontSize = 10.sp),
                         color = p.textFaint,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -761,6 +742,7 @@ private fun BookGrid(
 private fun BookList(
     state: LazyListState,
     entries: List<ShelfEntry>,
+    header: @Composable () -> Unit,
     selected: List<Long>,
     onOpen: (Book) -> Unit,
     onLongPress: (Book) -> Unit,
@@ -775,6 +757,10 @@ private fun BookList(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
+        item(key = "shelf_header") { header() }
+        if (entries.isEmpty()) item {
+            Text(stringResource(R.string.shelf_filter_empty), color = p.textSecondary, modifier = Modifier.padding(vertical = 24.dp))
+        }
         items(entries, key = { it.key }) { entry ->
             if (entry is ShelfEntry.Group) {
                 GroupRow(group = entry.group, books = entry.books) { onOpenGroup(entry.group.id) }
@@ -821,7 +807,7 @@ private fun BookList(
                         fontWeight = FontWeight.Medium,
                         fontSize = 15.sp,
                         color = p.textPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(3.dp))
@@ -835,7 +821,7 @@ private fun BookList(
                         },
                         style = InkType.Caption.copy(fontSize = 11.sp),
                         color = p.textFaint,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(9.dp))

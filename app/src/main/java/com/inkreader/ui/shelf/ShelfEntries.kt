@@ -41,3 +41,24 @@ internal fun shelfEntries(books: List<Book>, groups: List<BookGroup>, sort: Shel
     }
     return entries.sortedWith(comparison.thenBy { it.key })
 }
+
+internal enum class ShelfFilter { ALL, UNREAD, READING, FINISHED, GROUPS }
+
+internal fun filteredShelfEntries(books: List<Book>, groups: List<BookGroup>, sort: ShelfSort,
+    filter: ShelfFilter): List<ShelfEntry> {
+    if (filter == ShelfFilter.ALL) return shelfEntries(books, groups, sort)
+    if (filter == ShelfFilter.GROUPS) return shelfEntries(books, groups, sort).filterIsInstance<ShelfEntry.Group>()
+    val matching = books.filter { book ->
+        when (filter) {
+            ShelfFilter.UNREAD -> book.lastReadAt == 0L && book.displayProgress == 0f
+            ShelfFilter.FINISHED -> book.displayProgress >= 1f
+            ShelfFilter.READING -> (book.lastReadAt > 0L || book.displayProgress > 0f) && book.displayProgress < 1f
+            else -> true
+        }
+    }
+    val groupIds = matching.map { it.groupId }.toSet()
+    return shelfEntries(matching, groups.filter { it.id in groupIds }, sort)
+}
+
+internal fun latestReadBook(books: List<Book>): Book? = books.filter { it.lastReadAt > 0 }
+    .maxWithOrNull(compareBy<Book> { it.lastReadAt }.thenBy { it.id })

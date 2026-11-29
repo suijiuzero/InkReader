@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shelf_my_library">本棚</string>
+    <string name="shelf_book_count">%1$d 冊</string>
+    <string name="shelf_resume_chapter">前回 · 第 %1$d 章</string>
+    <string name="shelf_resume_action">続きを読む →</string>
+    <string name="shelf_filter_all">すべて</string>
+    <string name="shelf_filter_unread">未読</string>
+    <string name="shelf_filter_reading">読書中</string>
+    <string name="shelf_filter_finished">読了</string>
+    <string name="shelf_filter_groups">グループ</string>
+    <string name="shelf_add_actions">本を追加</string>
+    <string name="shelf_filter_empty">該当する本はありません</string>
+    <string name="shelf_library_subtitle">マイライブラリ</string>
+</resources>

@@ -211,6 +211,9 @@ class AuditInstrumentation : Instrumentation() {
                 finish(if (report.getInt("failed") == 0) -1 else 0, results)
                 return
             }
+            if (auditArguments?.getString("shelfHome") == "true") {
+                results.putString("stream", ShelfHomeChecks.run(this, isolated)); finish(-1, results); return
+            }
             val autoTurnOnly = auditArguments?.getString("autoTurn") == "true"
             val libraryActionsOnly = auditArguments?.getString("libraryActions") == "true"
             if (auditArguments?.getString("navigation") == "true" || autoTurnOnly || libraryActionsOnly) {

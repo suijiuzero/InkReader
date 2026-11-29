@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -46,35 +47,40 @@ import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
 
-/**
- * 分组封面：最多摊 4 本（2×2）；不足 4 本时剩下的格子留空底色。
- * 书超过 4 本也只显示前 4 本 —— 分组卡片是「一瞥」，不是清单。
- */
+/** Group preview adapts to its members and the active theme. */
 @Composable
 fun GroupCover(books: List<Book>, modifier: Modifier = Modifier) {
     val p = LocalInkPalette.current
     val shown = books.take(4)
-    Column(
-        modifier
-            .clip(CardShape)
-            .background(p.surfaceHigh)
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier.clip(CardShape).background(p.surfaceHigh).border(1.dp, p.divider, CardShape),
+        contentAlignment = Alignment.Center
     ) {
-        repeat(2) { row ->
-            Row(Modifier.fillMaxWidth().weight(1f)) {
-                repeat(2) { col ->
-                    val idx = row * 2 + col
-                    val b = shown.getOrNull(idx)
-                    Box(Modifier.weight(1f).fillMaxSize()) {
-                        if (b != null) {
-                            BookCover(book = b, modifier = Modifier.fillMaxSize())
-                        } else {
-                            Box(Modifier.fillMaxSize().background(p.surfaceHigh))
-                        }
-                    }
-                    if (col == 0) Spacer(Modifier.width(2.dp))
+        val inset = maxWidth * .08f
+        val shift = maxWidth * .12f
+        when (shown.size) {
+            0 -> InkIcon(R.drawable.ic_folder, null, tint = p.textSecondary, size = 24)
+            1 -> BookCover(shown[0], Modifier.fillMaxWidth(.64f).aspectRatio(.70f))
+            2 -> {
+                BookCover(shown[1], Modifier.fillMaxWidth(.56f).aspectRatio(.70f)
+                    .graphicsLayer { rotationZ = 8f; translationX = shift.toPx() })
+                BookCover(shown[0], Modifier.fillMaxWidth(.56f).aspectRatio(.70f)
+                    .graphicsLayer { rotationZ = -7f; translationX = -shift.toPx() })
+            }
+            3 -> Row(Modifier.fillMaxSize().padding(inset), horizontalArrangement = Arrangement.spacedBy(inset / 2)) {
+                BookCover(shown[0], Modifier.weight(1f).fillMaxSize())
+                Column(Modifier.weight(1f).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(inset / 2)) {
+                    BookCover(shown[1], Modifier.weight(1f).fillMaxWidth())
+                    BookCover(shown[2], Modifier.weight(1f).fillMaxWidth())
                 }
             }
-            if (row == 0) Spacer(Modifier.height(2.dp))
+            else -> Column(Modifier.fillMaxSize().padding(inset), verticalArrangement = Arrangement.spacedBy(inset / 2)) {
+                repeat(2) { row ->
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(inset / 2)) {
+                        repeat(2) { col -> BookCover(shown[row * 2 + col], Modifier.weight(1f).fillMaxSize()) }
+                    }
+                }
+            }
         }
     }
 }
@@ -90,10 +96,8 @@ fun GroupCard(
     Column(
         Modifier
             .clip(CardShape)
-            .background(p.surface)
-            .border(1.dp, p.divider, CardShape)
             .combinedClickable(onClick = onClick, onLongClick = onClick)
-            .padding(6.dp)
+            .padding(0.dp)
     ) {
         GroupCover(books, Modifier.fillMaxWidth().aspectRatio(0.70f))
         Column(Modifier.padding(start = 3.dp, end = 3.dp, top = 8.dp, bottom = 3.dp)) {
@@ -103,7 +107,7 @@ fun GroupCard(
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.5.sp,
                 color = p.textPrimary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(7.dp))
@@ -111,7 +115,7 @@ fun GroupCard(
                 text = pluralStringResource(R.plurals.shelf_group_books_count, books.size, books.size),
                 style = InkType.Caption.copy(fontSize = 10.sp),
                 color = p.textFaint,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
