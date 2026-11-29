@@ -278,8 +278,8 @@ internal fun ImageGalleryOverlay(gallery: ReaderImageGallery, imageFile: (String
                                 }
                             } while (event.changes.any { it.pressed })
                             if (!transformed && abs(travel.x) >= threshold && abs(travel.x) > abs(travel.y)) {
-                                // Gallery navigation: right swipe is next, left swipe is previous.
-                                move(travel.x > 0)
+                                // Gallery navigation: left swipe is next, right swipe is previous.
+                                move(travel.x < 0)
                             }
                         }
                     }

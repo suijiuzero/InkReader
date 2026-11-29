@@ -96,7 +96,7 @@ object ImageReaderChecks {
             event(MotionEvent.ACTION_UP, 250f, 1)
             Thread.sleep(500)
         }
-        // Use physical directions explicitly: gallery swipes right to advance, left to go back.
+        // Use physical directions explicitly: gallery swipes left to advance, right to go back.
         fun swipeLeft(left: Boolean) {
             val metrics = activity.resources.displayMetrics; val width = metrics.widthPixels.toFloat(); val y = metrics.heightPixels * .7f
             val start = if (left) width * .85f else width * .15f; val end = width - start
@@ -201,7 +201,16 @@ object ImageReaderChecks {
                         }
                     }
                 }
-                await("Gallery reader did not load") { find(image) != null }
+                // Wait for the new reader, so an image from the previous screen cannot satisfy readiness.
+                await("Gallery reader did not load") {
+                    var ready = false
+                    runner.runOnMainSync {
+                        ready = reader()?.let { it.bookId == data.galleryBook && it.prefs.pageMode == mode &&
+                            !it.loading && !it.changingChapter } == true
+                    }
+                    ready && find(image) != null
+                }
+                runner.waitForIdleSync()
                 click(image)
                 await("Per-chapter image count missing") { find(counter(1, 14)) != null }
                 if (mode == PageMode.PAGE && android.os.Build.VERSION.SDK_INT >= 29) {
@@ -241,25 +250,25 @@ object ImageReaderChecks {
                     ) { "Fullscreen image viewer leaves a system-bar or dimmed-page margin" }
                     fullscreen.recycle()
                 }
-                swipeLeft(true)
+                swipeLeft(false)
                 check(find(counter(1, 14)) != null) { "First book image must block previous navigation" }
-                repeat(3) { swipeLeft(false) }
-                await("Right swipes did not reach fourth image") { find(counter(4, 14)) != null }
+                repeat(3) { swipeLeft(true) }
+                await("Left swipes did not reach fourth image") { find(counter(4, 14)) != null }
                 click(close)
                 await("Gallery exit did not locate the fourth image in $mode") { located(0, 3) }
                 if (mode == PageMode.PAGE) {
                     click(image)
                     await("Image reopen lost its position") { find(counter(4, 14)) != null }
-                    repeat(10) { swipeLeft(false) }
+                    repeat(10) { swipeLeft(true) }
                     await("Last image of chapter missing") { find(counter(14, 14)) != null }
-                    swipeLeft(false)
-                    await("Next chapter images missing") { find(counter(1, 8)) != null }
                     swipeLeft(true)
+                    await("Next chapter images missing") { find(counter(1, 8)) != null }
+                    swipeLeft(false)
                     await("Previous chapter last image missing") { find(counter(14, 14)) != null }
-                    swipeLeft(false)
+                    swipeLeft(true)
                     await("Next chapter image did not reopen") { find(counter(1, 8)) != null }
-                    repeat(7) { swipeLeft(false) }
-                    swipeLeft(false)
+                    repeat(7) { swipeLeft(true) }
+                    swipeLeft(true)
                     check(find(counter(8, 8)) != null) { "Final book image must block next navigation" }
                     click(close)
                     await("Cross-chapter exit lost the image anchor") { located(2, 7) }
