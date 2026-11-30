@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkreader.R
 import com.inkreader.data.net.WifiUploadServer
+import com.inkreader.data.net.WifiInbox
 import com.inkreader.ui.reader.InkSheet
 import com.inkreader.ui.theme.LocalInkPalette
 import fi.iki.elonen.NanoHTTPD
@@ -66,6 +67,8 @@ internal fun WifiTransferSheet(
     val p = LocalInkPalette.current
     val ctx = LocalContext.current
     val addresses = remember { lanAddresses(ctx) }
+    // 打开抽屉时兜底清一次旧文件：传上来又没选「开始导入」的，最多留 48 小时
+    remember { WifiInbox.sweep(File(ctx.cacheDir, WifiUploadServer.INBOX_DIR)) }
     val received = remember { mutableStateListOf<File>() }
     var running by remember { mutableStateOf(false) }
     var token by remember { mutableStateOf<String?>(null) }

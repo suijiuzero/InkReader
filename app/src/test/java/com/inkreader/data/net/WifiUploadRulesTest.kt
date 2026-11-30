@@ -120,4 +120,39 @@ class WifiUploadRulesTest {
         assertEquals("a b.txt", FileNames.decodeUploadName("a b.txt"))
     }
 
+    @Test
+    fun sweep_removesOnlyStaleFiles() {
+        val dir = Files.createTempDirectory("wifi-inbox-sweep").toFile()
+        try {
+            val old = File(dir, "old.epub").apply { writeText("x") }
+            val fresh = File(dir, "fresh.epub").apply { writeText("y") }
+            val now = System.currentTimeMillis()
+            old.setLastModified(now - WifiInbox.MAX_AGE_MS - 60_000)
+            fresh.setLastModified(now - 60_000)
+
+            val deleted = WifiInbox.sweep(dir, now)
+
+            assertEquals(1, deleted)
+            assertFalse("过期文件应被清掉", old.exists())
+            assertTrue("新文件必须留着", fresh.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun discard_removesOnlyGivenFiles() {
+        val dir = Files.createTempDirectory("wifi-inbox-discard").toFile()
+        try {
+            val a = File(dir, "a.txt").apply { writeText("a") }
+            val b = File(dir, "b.txt").apply { writeText("b") }
+            val removed = WifiInbox.discard(listOf(a, File(dir, "missing.txt")))
+            assertEquals(1, removed)
+            assertFalse(a.exists())
+            assertTrue(b.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
 }

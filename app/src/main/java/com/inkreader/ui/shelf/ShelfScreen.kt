@@ -94,6 +94,8 @@ import com.inkreader.data.model.ShelfView
 import com.inkreader.data.model.SplitMode
 import com.inkreader.data.model.SplitOptions
 import com.inkreader.data.model.hasStartedReading
+import java.io.File
+import com.inkreader.data.net.WifiInbox
 import com.inkreader.data.repo.BookRepository
 import com.inkreader.ui.component.BookCover
 import com.inkreader.ui.component.CardShape
@@ -187,6 +189,8 @@ fun ShelfScreen(
     val recent = remember(lib.books) { latestReadBook(lib.books) }
     var showAddSheet by remember { mutableStateOf(false) }
     var showWifiSheet by remember { mutableStateOf(false) }
+    // WiFi 传书交出去的那批文件：用户在导入弹窗里点取消时要把它们删掉，避免长期堆在缓存里
+    var wifiStaged by remember { mutableStateOf<List<File>>(emptyList()) }
     BackHandler(showAddSheet) { showAddSheet = false }
     BackHandler(showWifiSheet) { showWifiSheet = false }
     val p = LocalInkPalette.current
@@ -654,12 +658,17 @@ fun ShelfScreen(
                 showImportDialog = false
                 pendingUris = emptyList()
                 container.prefs.pendingImportUris = emptyList()
+                if (wifiStaged.isNotEmpty()) {
+                    WifiInbox.discard(wifiStaged)
+                    wifiStaged = emptyList()
+                }
             },
             onConfirm = { uris, mode, title, options, fileOrder ->
                 showImportDialog = false
                 pendingUris = emptyList()
                 container.prefs.pendingImportUris = emptyList()
                 lib.import(uris, mode, title, options.mode, options, fileOrder)
+                wifiStaged = emptyList()
             }
         )
     }
@@ -697,6 +706,7 @@ fun ShelfScreen(
                 showWifiSheet = false
                 // 走和系统选择器完全相同的全局队列，预分章预览/切分档位都复用现有流程
                 container.pendingUris = files.map { Uri.fromFile(it) }
+                wifiStaged = files
             }
         )
     }
