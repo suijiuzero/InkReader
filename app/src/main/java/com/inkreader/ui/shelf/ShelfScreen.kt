@@ -349,59 +349,53 @@ fun ShelfScreen(
     }
 
     LaunchedEffect(selected.size) { if (selected.isNotEmpty()) addExpanded = false }
-    val header: @Composable () -> Unit = {
-        ShelfHomeHeader(recent, lib.books.size, filter,
-            onFilter = {
-                if (filter != it) {
-                    selected.clear(); filter = it; addExpanded = false
-                    scope.launch { gridState.scrollToItem(0); listState.scrollToItem(0) }
-                }
-            },
-            onContinue = { if (it.id != lib.resplitBookId) onOpenBook(it.id, -1, 0) else lib.showResplitProgress() },
-            sortControl = {
-                Box {
-                    val sortLabel = stringResource(when (lib.sort) {
-                        ShelfSort.RECENT -> R.string.shelf_sort_recent
-                        ShelfSort.ADDED -> R.string.shelf_sort_added
-                        ShelfSort.TITLE -> R.string.shelf_sort_title
-                        ShelfSort.PROGRESS -> R.string.shelf_sort_progress
-                    })
-                    val sortDescription = stringResource(R.string.action_sort)
-                    Text("$sortLabel ⌄", color = p.textSecondary, fontSize = 13.sp,
-                        modifier = Modifier.semantics { contentDescription = sortDescription }
-                            .clip(RoundedCornerShape(12.dp)).clickable { showSortMenu = true }.padding(12.dp))
-                    DropdownMenu(
-                        expanded = showSortMenu,
-                        onDismissRequest = { showSortMenu = false },
-                        containerColor = p.surfaceHigh,
-                        tonalElevation = 0.dp
-                    ) {
-                        listOf(
-                            ShelfSort.RECENT to stringResource(R.string.shelf_sort_recent),
-                            ShelfSort.ADDED to stringResource(R.string.shelf_sort_added),
-                            ShelfSort.TITLE to stringResource(R.string.shelf_sort_title),
-                            ShelfSort.PROGRESS to stringResource(R.string.shelf_sort_progress)
-                        ).forEach { (s, label) ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        label,
-                                        color = if (lib.sort == s) p.accent else p.textPrimary,
-                                        fontSize = 14.sp,
-                                        fontFamily = FontFamily.SansSerif
-                                    )
-                                },
-                                trailingIcon = {
-                                    if (lib.sort == s) InkIcon(R.drawable.ic_check, null, tint = p.accent, size = 16)
-                                },
-                                onClick = {
-                                    lib.applySort(s); showSortMenu = false
-                                }
-                            )
-                        }
-                    }
-                }
+    val sortControl: @Composable () -> Unit = {
+        Box {
+            val sortLabel = stringResource(when (lib.sort) {
+                ShelfSort.RECENT -> R.string.shelf_sort_recent
+                ShelfSort.ADDED -> R.string.shelf_sort_added
+                ShelfSort.TITLE -> R.string.shelf_sort_title
+                ShelfSort.PROGRESS -> R.string.shelf_sort_progress
             })
+            val sortDescription = stringResource(R.string.action_sort)
+            Text("$sortLabel ⌄", color = p.textSecondary, fontSize = 13.sp,
+                modifier = Modifier.semantics { contentDescription = sortDescription }
+                    .clip(RoundedCornerShape(12.dp)).clickable { showSortMenu = true }.padding(12.dp))
+            DropdownMenu(
+                expanded = showSortMenu,
+                onDismissRequest = { showSortMenu = false },
+                containerColor = p.surfaceHigh,
+                tonalElevation = 0.dp
+            ) {
+                listOf(
+                    ShelfSort.RECENT to stringResource(R.string.shelf_sort_recent),
+                    ShelfSort.ADDED to stringResource(R.string.shelf_sort_added),
+                    ShelfSort.TITLE to stringResource(R.string.shelf_sort_title),
+                    ShelfSort.PROGRESS to stringResource(R.string.shelf_sort_progress)
+                ).forEach { (s, label) ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                label,
+                                color = if (lib.sort == s) p.accent else p.textPrimary,
+                                fontSize = 14.sp,
+                                fontFamily = FontFamily.SansSerif
+                            )
+                        },
+                        trailingIcon = {
+                            if (lib.sort == s) InkIcon(R.drawable.ic_check, null, tint = p.accent, size = 16)
+                        },
+                        onClick = {
+                            lib.applySort(s); showSortMenu = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+    val header: @Composable () -> Unit = {
+        ShelfHomeHeader(recent,
+            onContinue = { if (it.id != lib.resplitBookId) onOpenBook(it.id, -1, 0) else lib.showResplitProgress() })
     }
 
     Column(Modifier.fillMaxSize().background(p.background)) {
@@ -434,6 +428,25 @@ fun ShelfScreen(
                 }
             }
         )
+
+        if (lib.books.isNotEmpty() || lib.groups.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().background(p.background)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                ShelfSectionBar(count = lib.books.size, sortControl = sortControl)
+                Spacer(Modifier.height(6.dp))
+                ShelfFilterBar(
+                    filter = filter,
+                    onFilter = {
+                        if (filter != it) {
+                            selected.clear(); filter = it; addExpanded = false
+                            scope.launch { gridState.scrollToItem(0); listState.scrollToItem(0) }
+                        }
+                    }
+                )
+            }
+        }
 
         if (lib.resplitting && lib.resplitInBackground) {
             Column(Modifier.fillMaxWidth().background(p.surface).clickable { lib.showResplitProgress() }

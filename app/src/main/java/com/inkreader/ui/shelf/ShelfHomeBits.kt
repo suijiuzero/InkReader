@@ -30,69 +30,74 @@ import com.inkreader.ui.component.*
 import com.inkreader.ui.theme.LocalInkPalette
 
 @Composable
-internal fun ShelfHomeHeader(recent: Book?, count: Int, filter: ShelfFilter, onFilter: (ShelfFilter) -> Unit,
-    onContinue: (Book) -> Unit, sortControl: @Composable () -> Unit) {
+internal fun ShelfHomeHeader(recent: Book?, onContinue: (Book) -> Unit) {
     val p = LocalInkPalette.current
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (recent != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.detail_continue_reading), color = p.textSecondary, fontSize = 14.sp)
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.accentSoft)
-                    .clickable { onContinue(recent) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BookCover(recent, Modifier.width(72.dp).aspectRatio(.70f))
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(recent.title, color = p.textPrimary, fontWeight = FontWeight.SemiBold,
-                            fontSize = 18.sp, lineHeight = 23.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(stringResource(R.string.shelf_resume_chapter,
-                            (recent.lastChapterIndex + 1).coerceIn(1, recent.totalChapters.coerceAtLeast(1))),
-                            color = p.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
-                        Row(Modifier.fillMaxWidth(.8f), verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.LinearProgressIndicator(
-                                progress = { recent.displayProgress },
-                                modifier = Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)),
-                                color = p.accent, trackColor = p.textSecondary.copy(alpha = .22f),
-                                strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
-                                gapSize = 0.dp, drawStopIndicator = {})
-                            Spacer(Modifier.width(10.dp))
-                            Text(formatProgressText(recent.displayProgress, recent.hasStartedReading()), color = p.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
-                        }
-                        Text(stringResource(R.string.shelf_resume_action), color = p.accent,
-                            fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp)
+    if (recent != null) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.detail_continue_reading), color = p.textSecondary, fontSize = 14.sp)
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.accentSoft)
+                .clickable { onContinue(recent) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                BookCover(recent, Modifier.width(72.dp).aspectRatio(.70f))
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(recent.title, color = p.textPrimary, fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp, lineHeight = 23.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(stringResource(R.string.shelf_resume_chapter,
+                        (recent.lastChapterIndex + 1).coerceIn(1, recent.totalChapters.coerceAtLeast(1))),
+                        color = p.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
+                    Row(Modifier.fillMaxWidth(.8f), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { recent.displayProgress },
+                            modifier = Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                            color = p.accent, trackColor = p.textSecondary.copy(alpha = .22f),
+                            strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
+                            gapSize = 0.dp, drawStopIndicator = {})
+                        Spacer(Modifier.width(10.dp))
+                        Text(formatProgressText(recent.displayProgress, recent.hasStartedReading()), color = p.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
                     }
+                    Text(stringResource(R.string.shelf_resume_action), color = p.accent,
+                        fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp)
                 }
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.shelf_my_library), fontSize = 22.sp, lineHeight = 26.sp,
-                        fontWeight = FontWeight.Bold, color = p.textPrimary, maxLines = 2,
-                        modifier = Modifier.weight(1f, fill = false), overflow = TextOverflow.Ellipsis)
-                    Text(pluralStringResource(R.plurals.shelf_home_book_count, count, count), fontSize = 12.sp,
-                        lineHeight = 18.sp, color = p.textSecondary, maxLines = 1)
-                }
-                sortControl()
+    }
+}
+
+@Composable
+internal fun ShelfSectionBar(count: Int, sortControl: @Composable () -> Unit) {
+    val p = LocalInkPalette.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.shelf_my_library), fontSize = 22.sp, lineHeight = 26.sp,
+                fontWeight = FontWeight.Bold, color = p.textPrimary, maxLines = 2,
+                modifier = Modifier.weight(1f, fill = false), overflow = TextOverflow.Ellipsis)
+            Text(pluralStringResource(R.plurals.shelf_home_book_count, count, count), fontSize = 12.sp,
+                lineHeight = 18.sp, color = p.textSecondary, maxLines = 1)
+        }
+        sortControl()
+    }
+}
+
+@Composable
+internal fun ShelfFilterBar(filter: ShelfFilter, onFilter: (ShelfFilter) -> Unit, modifier: Modifier = Modifier) {
+    val p = LocalInkPalette.current
+    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ShelfFilter.entries.forEach { choice ->
+            val label = when (choice) {
+                ShelfFilter.ALL -> R.string.shelf_filter_all
+                ShelfFilter.UNREAD -> R.string.shelf_filter_unread
+                ShelfFilter.READING -> R.string.shelf_filter_reading
+                ShelfFilter.FINISHED -> R.string.shelf_filter_finished
+                ShelfFilter.GROUPS -> R.string.shelf_filter_groups
             }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ShelfFilter.entries.forEach { choice ->
-                    val label = when (choice) {
-                        ShelfFilter.ALL -> R.string.shelf_filter_all
-                        ShelfFilter.UNREAD -> R.string.shelf_filter_unread
-                        ShelfFilter.READING -> R.string.shelf_filter_reading
-                        ShelfFilter.FINISHED -> R.string.shelf_filter_finished
-                        ShelfFilter.GROUPS -> R.string.shelf_filter_groups
-                    }
-                    androidx.compose.material3.FilterChip(selected = filter == choice, onClick = { onFilter(choice) },
-                        label = { Text(stringResource(label), maxLines = 1) },
-                        colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                            containerColor = p.background, labelColor = p.textSecondary,
-                            selectedContainerColor = p.accentSoft, selectedLabelColor = p.accent),
-                        border = null, shape = RoundedCornerShape(24.dp))
-                }
-            }
+            androidx.compose.material3.FilterChip(selected = filter == choice, onClick = { onFilter(choice) },
+                label = { Text(stringResource(label), maxLines = 1) },
+                colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                    containerColor = p.background, labelColor = p.textSecondary,
+                    selectedContainerColor = p.accentSoft, selectedLabelColor = p.accent),
+                border = null, shape = RoundedCornerShape(24.dp))
         }
     }
 }
