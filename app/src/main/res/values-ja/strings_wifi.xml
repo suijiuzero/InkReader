@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 本棚の「+」シート -->
+    <string name="shelf_add_sheet_title">本を追加</string>
+    <string name="shelf_add_import_title">ファイルをインポート</string>
+    <string name="shelf_add_import_desc">TXT / EPUB / PDF、複数選択可</string>
+    <string name="shelf_add_new_title">本を新規作成</string>
+    <string name="shelf_add_new_desc">本文を貼り付けるか入力して作成</string>
+    <string name="shelf_add_wifi_title">WiFi 転送</string>
+    <string name="shelf_add_wifi_desc">同じ WiFi につないで、ブラウザから送信</string>
+
+    <!-- WiFi 転送シート -->
+    <string name="wifi_sheet_title">WiFi 転送</string>
+    <string name="wifi_hint">スマホとパソコンを同じ WiFi につなぎ、ブラウザで下のアドレスを開いてください</string>
+    <string name="wifi_address_label">ブラウザで開く</string>
+    <string name="wifi_copy">アドレスをコピー</string>
+    <string name="wifi_copied">アドレスをコピーしました</string>
+    <string name="wifi_waiting">アップロードを待っています…</string>
+    <string name="wifi_received">%1$d 個のファイルを受け取り、インポートに渡しています</string>
+    <string name="wifi_no_network">ローカルネットワークのアドレスが見つかりません。WiFi に接続してください。</string>
+    <string name="wifi_footer">アップロード後、スマホ側でインポート設定が開き、章分割をプレビューできます。</string>
+    <string name="wifi_security">アドレスには一度きりのトークンが含まれ、知っている人だけが送信できます。</string>
+    <string name="wifi_import_now">インポートを開始（%1$d ファイル）</string>
+    <string name="wifi_page_intro">パソコンのブラウザで下のアドレスを開くと、本をスマホに送れます。</string>
+    <string name="wifi_service_off">サービスは停止中</string>
+    <string name="wifi_service_on">サービス稼働中、送信できます</string>
+    <string name="wifi_start">サービスを開始</string>
+    <string name="wifi_stop">サービスを停止</string>
+    <string name="wifi_files_title">受信したファイル</string>
+    <string name="wifi_files_empty">まだファイルがありません</string>
+</resources>

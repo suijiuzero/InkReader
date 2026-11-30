@@ -165,6 +165,8 @@ dependencies {
     implementation("org.commonmark:commonmark-ext-gfm-tables:0.22.0")
     implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.22.0")
     implementation("org.commonmark:commonmark-ext-task-list-items:0.22.0")
+    // WiFi 传书的局域网小服务（与漫画阅读器同款实现，路径带一次性口令）
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

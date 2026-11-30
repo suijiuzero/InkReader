@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shelf "+" sheet -->
+    <string name="shelf_add_sheet_title">Add books</string>
+    <string name="shelf_add_import_title">Import files</string>
+    <string name="shelf_add_import_desc">TXT / EPUB / PDF, multiple allowed</string>
+    <string name="shelf_add_new_title">New book</string>
+    <string name="shelf_add_new_desc">Create one manually by typing or pasting text</string>
+    <string name="shelf_add_wifi_title">WiFi transfer</string>
+    <string name="shelf_add_wifi_desc">Phone and computer on the same WiFi, send from a browser</string>
+
+    <!-- WiFi transfer sheet -->
+    <string name="wifi_sheet_title">WiFi transfer</string>
+    <string name="wifi_hint">Connect the phone and computer to the same WiFi, then open the address below in a browser</string>
+    <string name="wifi_address_label">Open in browser</string>
+    <string name="wifi_copy">Copy address</string>
+    <string name="wifi_copied">Address copied</string>
+    <string name="wifi_waiting">Waiting for uploads…</string>
+    <string name="wifi_received">%1$d file(s) received, handing over to import</string>
+    <string name="wifi_no_network">No local network address found. Please connect to WiFi first.</string>
+    <string name="wifi_footer">After uploading, the phone shows the import setup so you can preview chapter splits first.</string>
+    <string name="wifi_security">The address contains a one-time token; only whoever has it can send files.</string>
+    <string name="wifi_import_now">Start importing (%1$d files)</string>
+    <string name="wifi_page_intro">Open the address below in a browser on your computer to send books to the phone.</string>
+    <string name="wifi_service_off">Service not started</string>
+    <string name="wifi_service_on">Service running, ready to receive</string>
+    <string name="wifi_start">Start service</string>
+    <string name="wifi_stop">Stop service</string>
+    <string name="wifi_files_title">Received files</string>
+    <string name="wifi_files_empty">No files received yet</string>
+</resources>

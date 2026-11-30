@@ -185,8 +185,10 @@ fun ShelfScreen(
         filteredShelfEntries(lib.books, lib.groups, lib.sort, filter)
     }
     val recent = remember(lib.books) { latestReadBook(lib.books) }
-    var addExpanded by remember { mutableStateOf(false) }
-    BackHandler(addExpanded) { addExpanded = false }
+    var showAddSheet by remember { mutableStateOf(false) }
+    var showWifiSheet by remember { mutableStateOf(false) }
+    BackHandler(showAddSheet) { showAddSheet = false }
+    BackHandler(showWifiSheet) { showWifiSheet = false }
     val p = LocalInkPalette.current
     val ctx = LocalContext.current
     val selected = remember { mutableStateListOf<Long>() }
@@ -384,7 +386,7 @@ fun ShelfScreen(
         }
     }
 
-    LaunchedEffect(selected.size) { if (selected.isNotEmpty()) addExpanded = false }
+    LaunchedEffect(selected.size) { if (selected.isNotEmpty()) { showAddSheet = false; showWifiSheet = false } }
     val sortControl: @Composable () -> Unit = {
         Box {
             val sortLabel = stringResource(when (lib.sort) {
@@ -501,7 +503,7 @@ fun ShelfScreen(
                     filter = filter,
                     onFilter = {
                         if (filter != it) {
-                            selected.clear(); filter = it; addExpanded = false
+                            selected.clear(); filter = it; showAddSheet = false
                             continueOffsetPx = 0f
                             scope.launch { gridState.scrollToItem(0); listState.scrollToItem(0) }
                         }
@@ -583,12 +585,11 @@ fun ShelfScreen(
             }
 
             if (selected.isEmpty()) {
-                if (addExpanded) Box(Modifier.fillMaxSize().background(p.scrim).clickable { addExpanded = false })
-                ShelfAddMenu(addExpanded, { addExpanded = !addExpanded },
-                    onNew = { addExpanded = false; showNewBookDialog = true },
-                    onImport = { addExpanded = false; launchPicker() },
+                ShelfFab(
+                    onClick = { showAddSheet = true },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp,
-                        bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 18.dp))
+                        bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 18.dp)
+                )
             }
 
             // 多选操作条
@@ -676,6 +677,26 @@ fun ShelfScreen(
             onCreate = { title, author ->
                 showNewBookDialog = false
                 lib.createBook(title, author) { id -> onOpenDetail(id) }
+            }
+        )
+    }
+
+    if (showAddSheet) {
+        ShelfAddSheet(
+            onDismiss = { showAddSheet = false },
+            onImportFiles = { showAddSheet = false; launchPicker() },
+            onNewBook = { showAddSheet = false; showNewBookDialog = true },
+            onWifi = { showAddSheet = false; showWifiSheet = true }
+        )
+    }
+
+    if (showWifiSheet) {
+        WifiTransferSheet(
+            onDismiss = { showWifiSheet = false },
+            onImport = { files ->
+                showWifiSheet = false
+                // 走和系统选择器完全相同的全局队列，预分章预览/切分档位都复用现有流程
+                container.pendingUris = files.map { Uri.fromFile(it) }
             }
         )
     }

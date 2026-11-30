@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 书架「+」面板 -->
+    <string name="shelf_add_sheet_title">添加书籍</string>
+    <string name="shelf_add_import_title">导入文件</string>
+    <string name="shelf_add_import_desc">TXT / EPUB / PDF，可多选</string>
+    <string name="shelf_add_new_title">新建书籍</string>
+    <string name="shelf_add_new_desc">手动创建一本，粘贴或输入文字</string>
+    <string name="shelf_add_wifi_title">WiFi 传书</string>
+    <string name="shelf_add_wifi_desc">电脑和手机连同一 WiFi，在浏览器里传书</string>
+
+    <!-- WiFi 传书面板 -->
+    <string name="wifi_sheet_title">WiFi 传书</string>
+    <string name="wifi_hint">电脑和手机连同一个 WiFi，在浏览器里打开下面的地址</string>
+    <string name="wifi_address_label">在浏览器打开</string>
+    <string name="wifi_copy">复制地址</string>
+    <string name="wifi_copied">地址已复制</string>
+    <string name="wifi_waiting">等待上传…</string>
+    <string name="wifi_received">已收到 %1$d 个文件，交给导入中</string>
+    <string name="wifi_no_network">没有检测到局域网地址，请先连上 WiFi</string>
+    <string name="wifi_footer">上传完成后手机端会弹出导入设置，可以先预览分章再开始导入。</string>
+    <string name="wifi_security">地址里带一次性口令，只有拿到这串地址的人才能传文件。</string>
+    <string name="wifi_import_now">开始导入（%1$d 个文件）</string>
+    <string name="wifi_page_intro">在电脑浏览器里打开下面的地址，就能把书传到手机。</string>
+    <string name="wifi_service_off">服务还没开启</string>
+    <string name="wifi_service_on">服务运行中，可以传书了</string>
+    <string name="wifi_start">开启服务</string>
+    <string name="wifi_stop">停止服务</string>
+    <string name="wifi_files_title">收到的文件</string>
+    <string name="wifi_files_empty">还没有收到文件</string>
+</resources>

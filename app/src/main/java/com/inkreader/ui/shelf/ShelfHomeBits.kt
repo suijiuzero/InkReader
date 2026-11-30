@@ -101,32 +101,3 @@ internal fun ShelfFilterBar(filter: ShelfFilter, onFilter: (ShelfFilter) -> Unit
         }
     }
 }
-
-@Composable
-internal fun ShelfAddMenu(expanded: Boolean, onToggle: () -> Unit, onNew: () -> Unit, onImport: () -> Unit,
-    modifier: Modifier = Modifier) {
-    val p = LocalInkPalette.current
-    Column(modifier.animateContentSize(), horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (expanded) {
-            listOf(Triple(R.drawable.ic_edit, R.string.shelf_new_book, onNew),
-                Triple(R.drawable.ic_import, R.string.shelf_import_docs, onImport)).forEach { (icon, label, action) ->
-                Row(Modifier.clip(RoundedCornerShape(28.dp)).background(p.surfaceHigh)
-                    .border(1.dp, p.divider, RoundedCornerShape(28.dp)).clickable(onClick = action)
-                    .padding(start = 18.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(label), color = p.textPrimary, fontSize = 15.sp)
-                    Spacer(Modifier.width(16.dp))
-                    InkIcon(icon, null, tint = p.accent, size = 24)
-                }
-            }
-        }
-        val icon = if (expanded) R.drawable.ic_close else R.drawable.ic_add
-        val description = stringResource(if (expanded) R.string.action_close else R.string.shelf_add_actions)
-        Box(Modifier.size(60.dp).clip(RoundedCornerShape(20.dp)).background(p.accent)
-            .semantics { contentDescription = description }.clickable(role = Role.Button, onClick = onToggle),
-            contentAlignment = Alignment.Center) {
-            InkIcon(icon, null, tint = if (p.isDark) p.background else androidx.compose.ui.graphics.Color.White, size = 28)
-        }
-    }
-}

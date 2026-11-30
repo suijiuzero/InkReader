@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -118,6 +120,7 @@ fun InkSheet(
     onDismiss: () -> Unit,
     title: String,
     maxHeightFraction: Float = 0.84f,
+    wrapContentHeight: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val p = LocalInkPalette.current
@@ -128,7 +131,13 @@ fun InkSheet(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(maxHeightFraction)
+                .then(
+                    if (wrapContentHeight) {
+                        Modifier.heightIn(max = LocalConfiguration.current.screenHeightDp.dp * maxHeightFraction)
+                    } else {
+                        Modifier.fillMaxHeight(maxHeightFraction)
+                    }
+                )
                 .clip(SheetShape)
                 .background(p.surface)
         ) {
@@ -156,7 +165,9 @@ fun InkSheet(
                 InkIconButton(R.drawable.ic_close, stringResource(R.string.action_close), onDismiss, tint = p.textFaint, size = 19)
             }
             Column(
-                Modifier.fillMaxWidth().weight(1f).padding(bottom = bottomInset),
+                Modifier.fillMaxWidth()
+                    .then(if (wrapContentHeight) Modifier else Modifier.weight(1f))
+                    .padding(bottom = bottomInset),
                 content = content
             )
         }
