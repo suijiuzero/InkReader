@@ -70,14 +70,14 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkreader.AppContainer
@@ -465,16 +465,22 @@ fun ShelfScreen(
         // 继续阅读卡排在「我的书架」上方（原始顺序），但可折叠：上滑先把它划走，
         // 下方钉住块与书架不受影响；高度由 offset 实时裁剪，内层内容随之平移。
         if (hasContent && recent != null) {
-            val density = LocalDensity.current
-            val visibleHeight = with(density) { (continueHeightPx + continueOffsetPx).toDp() }
             Box(
                 Modifier.fillMaxWidth().background(p.background)
-                    .height(visibleHeight.coerceAtLeast(0.dp))
                     .clipToBounds()
+                    // 内容先按「不限高」测量：卡片高度不能反过来约束自己的测量，
+                    // 否则初始 continueHeightPx=0 会把内容也只能测成 0，卡片永远不出现。
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(
+                            constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+                        )
+                        val offset = continueOffsetPx.roundToInt()
+                        val visible = (placeable.height + offset).coerceIn(0, placeable.height)
+                        layout(placeable.width, visible) { placeable.place(0, offset) }
+                    }
             ) {
                 Box(
                     Modifier.fillMaxWidth()
-                        .offset { IntOffset(0, continueOffsetPx.roundToInt()) }
                         .onSizeChanged { continueHeightPx = it.height.toFloat() }
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
