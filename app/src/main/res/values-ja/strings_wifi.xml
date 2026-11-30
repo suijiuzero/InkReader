@@ -28,4 +28,6 @@
     <string name="wifi_stop">サービスを停止</string>
     <string name="wifi_files_title">受信したファイル</string>
     <string name="wifi_files_empty">まだファイルがありません</string>
+    <string name="wifi_files_clear_all">すべて消去</string>
+    <string name="wifi_file_delete">このファイルを削除</string>
 </resources>

@@ -189,8 +189,18 @@ fun ShelfScreen(
     val recent = remember(lib.books) { latestReadBook(lib.books) }
     var showAddSheet by remember { mutableStateOf(false) }
     var showWifiSheet by remember { mutableStateOf(false) }
-    // WiFi 传书交出去的那批文件：用户在导入弹窗里点取消时要把它们删掉，避免长期堆在缓存里
+    // WiFi 传书交给导入流程的那批文件（收件目录里的 File）：导入成功后才删，取消则留着
     var wifiStaged by remember { mutableStateOf<List<File>>(emptyList()) }
+    var wifiImportPending by remember { mutableStateOf(false) }
+
+    // WiFi 传书导入结束后清掉收件目录里这批源文件；中断（可恢复）时先留着
+    LaunchedEffect(lib.importing, lib.recoveryAvailable, wifiImportPending) {
+        if (wifiImportPending && !lib.importing && !lib.recoveryAvailable) {
+            WifiInbox.discard(wifiStaged)
+            wifiStaged = emptyList()
+            wifiImportPending = false
+        }
+    }
     BackHandler(showAddSheet) { showAddSheet = false }
     BackHandler(showWifiSheet) { showWifiSheet = false }
     val p = LocalInkPalette.current
@@ -655,20 +665,19 @@ fun ShelfScreen(
             names = pendingNames,
             initialOrder = pendingFileOrder,
             onDismiss = {
+                // 取消导入不删文件：收件目录里的文件留着，下次进抽屉还能看到
                 showImportDialog = false
                 pendingUris = emptyList()
                 container.prefs.pendingImportUris = emptyList()
-                if (wifiStaged.isNotEmpty()) {
-                    WifiInbox.discard(wifiStaged)
-                    wifiStaged = emptyList()
-                }
+                wifiStaged = emptyList()
             },
             onConfirm = { uris, mode, title, options, fileOrder ->
                 showImportDialog = false
                 pendingUris = emptyList()
                 container.prefs.pendingImportUris = emptyList()
                 lib.import(uris, mode, title, options.mode, options, fileOrder)
-                wifiStaged = emptyList()
+                // 导入结束后再删源文件（导入是异步的，且中断后还有恢复流程要读）
+                if (wifiStaged.isNotEmpty()) wifiImportPending = true
             }
         )
     }

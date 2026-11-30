@@ -28,4 +28,6 @@
     <string name="wifi_stop">Stop service</string>
     <string name="wifi_files_title">Received files</string>
     <string name="wifi_files_empty">No files received yet</string>
+    <string name="wifi_files_clear_all">Clear all</string>
+    <string name="wifi_file_delete">Remove this file</string>
 </resources>

@@ -28,4 +28,6 @@
     <string name="wifi_stop">停止服务</string>
     <string name="wifi_files_title">收到的文件</string>
     <string name="wifi_files_empty">还没有收到文件</string>
+    <string name="wifi_files_clear_all">清除全部</string>
+    <string name="wifi_file_delete">删除这个文件</string>
 </resources>

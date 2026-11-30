@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -67,9 +68,15 @@ internal fun WifiTransferSheet(
     val p = LocalInkPalette.current
     val ctx = LocalContext.current
     val addresses = remember { lanAddresses(ctx) }
-    // 打开抽屉时兜底清一次旧文件：传上来又没选「开始导入」的，最多留 48 小时
-    remember { WifiInbox.sweep(File(ctx.cacheDir, WifiUploadServer.INBOX_DIR)) }
-    val received = remember { mutableStateListOf<File>() }
+    // 收件目录就是"待导入"的真实来源：关掉抽屉再进来，列表还在
+    val inboxDir = remember { File(ctx.cacheDir, WifiUploadServer.INBOX_DIR) }
+    val received = remember {
+        mutableStateListOf<File>().apply {
+            // 兜底清一次 48 小时前的旧文件，再把现有文件列出来
+            WifiInbox.sweep(inboxDir)
+            addAll(inboxDir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList())
+        }
+    }
     var running by remember { mutableStateOf(false) }
     var token by remember { mutableStateOf<String?>(null) }
     var server by remember { mutableStateOf<WifiUploadServer?>(null) }
@@ -193,6 +200,18 @@ internal fun WifiTransferSheet(
                 )
                 if (received.isNotEmpty()) {
                     Text("${received.size}", color = p.textSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        stringResource(R.string.wifi_files_clear_all),
+                        color = p.accent, fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                WifiInbox.discard(received.toList())
+                                received.clear()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -217,6 +236,18 @@ internal fun WifiTransferSheet(
                                 modifier = Modifier.weight(1f)
                             )
                             Text(formatSize(file.length()), color = p.textSecondary, fontSize = 11.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "×",
+                                color = p.textFaint, fontSize = 18.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        WifiInbox.discard(listOf(file))
+                                        received.remove(file)
+                                    }
+                                    .padding(horizontal = 6.dp)
+                            )
                         }
                     }
                 }
@@ -230,7 +261,6 @@ internal fun WifiTransferSheet(
                     .background(if (received.isEmpty()) p.surfaceHigh else p.accentSoft)
                     .clickable(enabled = received.isNotEmpty()) {
                         val files = received.toList()
-                        received.clear()
                         stopServer()
                         onImport(files)
                     }
