@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,13 +63,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkreader.AppContainer
@@ -110,6 +119,7 @@ import com.inkreader.ui.theme.LocalInkPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * 选择器优先展示的 MIME 类型。
@@ -183,6 +193,32 @@ fun ShelfScreen(
     // 两种视图各自记住位置，切换视图或打开子页面都不会丢失。
     val gridState = rememberLazyGridState()
     val listState = rememberLazyListState()
+
+    // 继续阅读卡的折叠状态：offset 为 0 时完全展开，滑到 -continueHeightPx 时完全收起。
+    // 上滑先收卡（onPreScroll 先于列表消费），下滑回到顶部后列表吃不下的量再把卡展开（onPostScroll）。
+    var continueHeightPx by remember { mutableStateOf(0f) }
+    var continueOffsetPx by remember { mutableStateOf(0f) }
+    val continueConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y >= 0f || continueHeightPx <= 0f) return Offset.Zero
+                val old = continueOffsetPx
+                val target = (old + available.y).coerceIn(-continueHeightPx, 0f)
+                continueOffsetPx = target
+                return Offset(0f, target - old)
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y <= 0f || continueHeightPx <= 0f) return Offset.Zero
+                val old = continueOffsetPx
+                val target = (old + available.y).coerceIn(-continueHeightPx, 0f)
+                continueOffsetPx = target
+                return Offset(0f, target - old)
+            }
+        }
+    }
+    // 换了一本「最近阅读」时把卡恢复展开，避免带着上一本的折叠量进来。
+    LaunchedEffect(recent?.id) { continueOffsetPx = 0f }
 
     var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var pendingFileOrder by remember { mutableStateOf(ImportOrder.AUTO) }
@@ -393,12 +429,7 @@ fun ShelfScreen(
             }
         }
     }
-    val header: @Composable () -> Unit = {
-        ShelfHomeHeader(recent,
-            onContinue = { if (it.id != lib.resplitBookId) onOpenBook(it.id, -1, 0) else lib.showResplitProgress() })
-    }
-
-    Column(Modifier.fillMaxSize().background(p.background)) {
+    Column(Modifier.fillMaxSize().background(p.background).nestedScroll(continueConnection)) {
         InkTopBar(
             title = stringResource(R.string.app_name),
             subtitle = stringResource(R.string.shelf_library_subtitle),
@@ -429,7 +460,31 @@ fun ShelfScreen(
             }
         )
 
-        if (lib.books.isNotEmpty() || lib.groups.isNotEmpty()) {
+        val hasContent = lib.books.isNotEmpty() || lib.groups.isNotEmpty()
+
+        // 继续阅读卡排在「我的书架」上方（原始顺序），但可折叠：上滑先把它划走，
+        // 下方钉住块与书架不受影响；高度由 offset 实时裁剪，内层内容随之平移。
+        if (hasContent && recent != null) {
+            val density = LocalDensity.current
+            val visibleHeight = with(density) { (continueHeightPx + continueOffsetPx).toDp() }
+            Box(
+                Modifier.fillMaxWidth().background(p.background)
+                    .height(visibleHeight.coerceAtLeast(0.dp))
+                    .clipToBounds()
+            ) {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .offset { IntOffset(0, continueOffsetPx.roundToInt()) }
+                        .onSizeChanged { continueHeightPx = it.height.toFloat() }
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    ShelfHomeHeader(recent,
+                        onContinue = { if (it.id != lib.resplitBookId) onOpenBook(it.id, -1, 0) else lib.showResplitProgress() })
+                }
+            }
+        }
+
+        if (hasContent) {
             Column(
                 Modifier.fillMaxWidth().background(p.background)
                     .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -441,6 +496,7 @@ fun ShelfScreen(
                     onFilter = {
                         if (filter != it) {
                             selected.clear(); filter = it; addExpanded = false
+                            continueOffsetPx = 0f
                             scope.launch { gridState.scrollToItem(0); listState.scrollToItem(0) }
                         }
                     }
@@ -498,8 +554,6 @@ fun ShelfScreen(
                 lib.view == ShelfView.GRID -> BookGrid(
                     state = gridState,
                     entries = entries,
-                    header = header,
-                    showHeader = recent != null,
                     selected = selected,
                     onOpen = { b -> if (b.id != lib.resplitBookId) onOpenBook(b.id, -1, 0) else lib.showResplitProgress() },
                     onLongPress = { b ->
@@ -512,8 +566,6 @@ fun ShelfScreen(
                 else -> BookList(
                     state = listState,
                     entries = entries,
-                    header = header,
-                    showHeader = recent != null,
                     selected = selected,
                     onOpen = { b -> if (b.id != lib.resplitBookId) onOpenBook(b.id, -1, 0) else lib.showResplitProgress() },
                     onLongPress = { b ->
@@ -671,8 +723,6 @@ fun ShelfScreen(
 private fun BookGrid(
     state: LazyGridState,
     entries: List<ShelfEntry>,
-    header: @Composable () -> Unit,
-    showHeader: Boolean,
     selected: List<Long>,
     onOpen: (Book) -> Unit,
     onLongPress: (Book) -> Unit,
@@ -689,7 +739,6 @@ private fun BookGrid(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        if (showHeader) item(key = "shelf_header", span = { GridItemSpan(maxLineSpan) }) { header() }
         if (entries.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
             Text(stringResource(R.string.shelf_filter_empty), color = p.textSecondary, modifier = Modifier.padding(vertical = 24.dp))
         }
@@ -761,8 +810,6 @@ private fun BookGrid(
 private fun BookList(
     state: LazyListState,
     entries: List<ShelfEntry>,
-    header: @Composable () -> Unit,
-    showHeader: Boolean,
     selected: List<Long>,
     onOpen: (Book) -> Unit,
     onLongPress: (Book) -> Unit,
@@ -777,7 +824,6 @@ private fun BookList(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        if (showHeader) item(key = "shelf_header") { header() }
         if (entries.isEmpty()) item {
             Text(stringResource(R.string.shelf_filter_empty), color = p.textSecondary, modifier = Modifier.padding(vertical = 24.dp))
         }
