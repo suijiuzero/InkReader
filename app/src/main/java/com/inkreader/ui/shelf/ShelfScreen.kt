@@ -499,6 +499,7 @@ fun ShelfScreen(
                     state = gridState,
                     entries = entries,
                     header = header,
+                    showHeader = recent != null,
                     selected = selected,
                     onOpen = { b -> if (b.id != lib.resplitBookId) onOpenBook(b.id, -1, 0) else lib.showResplitProgress() },
                     onLongPress = { b ->
@@ -512,6 +513,7 @@ fun ShelfScreen(
                     state = listState,
                     entries = entries,
                     header = header,
+                    showHeader = recent != null,
                     selected = selected,
                     onOpen = { b -> if (b.id != lib.resplitBookId) onOpenBook(b.id, -1, 0) else lib.showResplitProgress() },
                     onLongPress = { b ->
@@ -670,6 +672,7 @@ private fun BookGrid(
     state: LazyGridState,
     entries: List<ShelfEntry>,
     header: @Composable () -> Unit,
+    showHeader: Boolean,
     selected: List<Long>,
     onOpen: (Book) -> Unit,
     onLongPress: (Book) -> Unit,
@@ -686,7 +689,7 @@ private fun BookGrid(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        item(key = "shelf_header", span = { GridItemSpan(maxLineSpan) }) { header() }
+        if (showHeader) item(key = "shelf_header", span = { GridItemSpan(maxLineSpan) }) { header() }
         if (entries.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
             Text(stringResource(R.string.shelf_filter_empty), color = p.textSecondary, modifier = Modifier.padding(vertical = 24.dp))
         }
@@ -759,6 +762,7 @@ private fun BookList(
     state: LazyListState,
     entries: List<ShelfEntry>,
     header: @Composable () -> Unit,
+    showHeader: Boolean,
     selected: List<Long>,
     onOpen: (Book) -> Unit,
     onLongPress: (Book) -> Unit,
@@ -773,7 +777,7 @@ private fun BookList(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        item(key = "shelf_header") { header() }
+        if (showHeader) item(key = "shelf_header") { header() }
         if (entries.isEmpty()) item {
             Text(stringResource(R.string.shelf_filter_empty), color = p.textSecondary, modifier = Modifier.padding(vertical = 24.dp))
         }
