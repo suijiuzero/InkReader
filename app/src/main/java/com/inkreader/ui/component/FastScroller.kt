@@ -97,6 +97,10 @@ fun InkFastScroller(
         derivedStateOf {
             if (itemCount <= 1) {
                 0f
+            } else if (!listState.canScrollBackward) {
+                0f
+            } else if (!listState.canScrollForward) {
+                1f
             } else {
                 val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
                 if (first == null) {
@@ -107,7 +111,14 @@ fun InkFastScroller(
                     } else {
                         0f
                     }
-                    ((first.index + within.coerceIn(0f, 1f)) / (itemCount - 1)).coerceIn(0f, 1f)
+                    val last = listState.layoutInfo.visibleItemsInfo.last()
+                    val visibleLast = if (last.size > 0) {
+                        ((listState.layoutInfo.viewportEndOffset - last.offset).toFloat() / last.size)
+                            .coerceIn(0f, 1f)
+                    } else 0f
+                    val before = first.index + within.coerceIn(0f, 1f)
+                    val after = (itemCount - last.index - visibleLast).coerceAtLeast(0f)
+                    (before / (before + after).coerceAtLeast(1f)).coerceIn(0f, 1f)
                 }
             }
         }

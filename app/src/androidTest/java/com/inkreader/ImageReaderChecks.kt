@@ -147,10 +147,20 @@ object ImageReaderChecks {
             for ((title, name) in listOf("Image PDF" to "pdf", "Image Scan" to "scan", "Image Rotated" to "rotated")) {
                 runner.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
                 await("Image shelf did not return") { find(context.getString(R.string.shelf_toggle_view)) != null }
-                // The resume header can put later shelf rows below the viewport.
+                // Filters scroll horizontally too. Select the tall book list and
+                // rewind it, since the next fixture can sort before the previous one.
+                fun shelfList() = visible().filter { it.isScrollable }.maxByOrNull { node ->
+                    Rect().also(node::getBoundsInScreen).height()
+                }
                 for (attempt in 0 until 8) {
                     if (find(title) != null) break
-                    val list = visible().firstOrNull { it.isScrollable } ?: break
+                    val list = shelfList() ?: break
+                    if (!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) break
+                    Thread.sleep(300)
+                }
+                for (attempt in 0 until 8) {
+                    if (find(title) != null) break
+                    val list = shelfList() ?: break
                     if (!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break
                     Thread.sleep(500)
                 }

@@ -10,6 +10,35 @@ import java.nio.file.Files
 
 /** WiFi 传书的两条纯规则：口令校验、文件名消毒。都不依赖 Android 运行时。 */
 class WifiUploadRulesTest {
+    @Test fun pendingListExcludesIncompleteUploads() {
+        val dir = Files.createTempDirectory("wifi-pending").toFile()
+        try {
+            File(dir, ".incoming").apply { mkdirs() }.resolve("upload.part").writeText("incomplete")
+            val stale = File(dir, ".incoming/old.part").apply { writeText("interrupted") }
+            stale.setLastModified(System.currentTimeMillis() - WifiInbox.MAX_AGE_MS - 60_000)
+            File(dir, "ready.epub").writeText("complete")
+            assertEquals(listOf("ready.epub"), WifiInbox.pendingFiles(dir).map { it.name })
+            assertEquals(1, WifiInbox.sweep(dir))
+            assertFalse(stale.exists())
+            assertTrue(File(dir, ".incoming/upload.part").isFile)
+        } finally { dir.deleteRecursively() }
+    }
+    @Test fun paddedBase64AndMalformedNames() {
+        for (name in listOf("a", "ab", "abc", "书名.epub")) {
+            val encoded = java.util.Base64.getUrlEncoder().encodeToString(name.toByteArray())
+            assertEquals(name, FileNames.decodeUploadName(encoded))
+        }
+        for (name in listOf("test", "A===", "Y=Q=", "YR==")) {
+            assertEquals(name, FileNames.decodeUploadName(name))
+        }
+    }
+
+    @Test fun unicodeNamesFitAndroidFilesystemByteLimit() {
+        val result = FileNames.sanitize("书".repeat(95) + ".epub", "fallback")
+        assertTrue(result.toByteArray().size <= 220)
+        assertTrue(result.endsWith(".epub"))
+        assertTrue(FileNames.sanitize("x." + "a".repeat(500), "fallback").length <= 96)
+    }
 
     private val token = "0123456789abcdef0123456789abcdef"
 

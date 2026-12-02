@@ -45,6 +45,7 @@ object HtmlTextExtractor {
         val paras = ArrayList<ChapterAssembler.Para>()
         val cur = StringBuilder()
         var curLevel = ChapterAssembler.BODY
+        var headingLevel = ChapterAssembler.BODY
         var titleBuf: StringBuilder? = null
         var docTitle: String? = null
         var author: String? = null
@@ -60,7 +61,9 @@ object HtmlTextExtractor {
                 // 交给 ChapterSplitter / ChapterAssembler 的启发式判断。
                 paras += ChapterAssembler.Para(curLevel, t)
             }
-            curLevel = ChapterAssembler.BODY
+            // Images and nested block elements may flush a heading before its text arrives.
+            // Keep the enclosing h1..h6 level until its closing tag.
+            curLevel = headingLevel
         }
 
         var i = 0
@@ -155,7 +158,11 @@ object HtmlTextExtractor {
                     paras += ChapterAssembler.Para(ChapterAssembler.BODY, token)
                 }
 
-                name == "br" || name == "hr" -> flush()
+                name == "br" || name == "hr" -> {
+                    if (headingLevel >= 0) {
+                        if (cur.isNotEmpty() && cur.last() != ' ') cur.append(' ')
+                    } else flush()
+                }
 
                 name == "pre" -> {
                     flush()
@@ -165,9 +172,12 @@ object HtmlTextExtractor {
                 HEADING.matches(name) -> {
                     if (!closing) {
                         flush()
-                        curLevel = name[1].digitToInt() - 1
+                        headingLevel = name[1].digitToInt() - 1
+                        curLevel = headingLevel
                     } else {
                         flush()
+                        headingLevel = ChapterAssembler.BODY
+                        curLevel = ChapterAssembler.BODY
                     }
                 }
 
@@ -179,7 +189,11 @@ object HtmlTextExtractor {
                     }
                 }
 
-                name in BLOCK_TAGS -> flush()
+                name in BLOCK_TAGS -> {
+                    if (headingLevel >= 0) {
+                        if (cur.isNotEmpty() && cur.last() != ' ') cur.append(' ')
+                    } else flush()
+                }
 
                 // 行内标签（a / span / b / em / code / img …）不产生段落边界，直接忽略
                 else -> Unit

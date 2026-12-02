@@ -57,7 +57,7 @@ object ReaderUiChecks {
                                 val field = ReaderSession::class.java.getDeclaredField(it).apply { isAccessible = true }
                                 "$it=${field.get(session)}"
                             }
-                            sessionState = "text=${session.chapterText.length}, blocks=${session.blocks.size}, pages=${session.pages.size}, entries=${session.pagerEntries.size}; $internals"
+                            sessionState = "text=${session.chapterText.length}, blocks=${session.blocks.size}, pages=${session.pages.size}, entries=${session.pagerEntries.size}, offset=${session.currentOffset()}, jump=${session.jumpRequest}, mode=${session.prefs.pageMode}; $internals"
                         }
                     }
                     "$message; chapter=${state?.lastChapterIndex}, offset=${state?.lastCharOffset}; $sessionState; $visible"

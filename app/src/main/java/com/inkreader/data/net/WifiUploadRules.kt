@@ -35,11 +35,14 @@ internal object FileNames {
             .replace(Regex("[\\u0000:*?\"<>|]"), "_")
             .trim()
         if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return fallback
-        if (cleaned.length <= MAX_NAME) return cleaned
-        val ext = cleaned.substringAfterLast('.', "")
+        if (cleaned.length <= MAX_NAME && cleaned.toByteArray(Charsets.UTF_8).size <= 220) return cleaned
+        val ext = cleaned.substringAfterLast('.', "").take(16)
         val stem = cleaned.substringBeforeLast('.', cleaned)
         val room = (MAX_NAME - if (ext.isEmpty()) 0 else ext.length + 1).coerceAtLeast(8)
-        val trimmedStem = stem.take(room).ifEmpty { "file" }
+        var trimmedStem = stem.take(room).ifEmpty { "file" }
+        while ((trimmedStem + if (ext.isEmpty()) "" else ".$ext").toByteArray(Charsets.UTF_8).size > 220) {
+            trimmedStem = trimmedStem.dropLast(1)
+        }
         return if (ext.isEmpty()) trimmedStem else "$trimmedStem.$ext"
     }
 
@@ -59,11 +62,13 @@ internal object FileNames {
 
     private fun base64UrlDecode(text: String): String? {
         val normalized = text.replace('-', '+').replace('_', '/')
-        if (normalized.any { it !in BASE64_CHARS }) return null
+        if (!Regex("^[A-Za-z0-9+/]+={0,2}$").matches(normalized)) return null
+        val payload = normalized.trimEnd('=')
+        if (payload.length % 4 == 1 || (normalized.endsWith('=') && normalized.length % 4 != 0)) return null
         val bytes = java.io.ByteArrayOutputStream()
         var buffer = 0
         var bits = 0
-        for (ch in normalized) {
+        for (ch in payload) {
             val value = when (ch) {
                 in 'A'..'Z' -> ch - 'A'
                 in 'a'..'z' -> ch - 'a' + 26
@@ -78,8 +83,12 @@ internal object FileNames {
                 bytes.write((buffer shr bits) and 0xFF)
             }
         }
-        if (bytes.size() == 0) return null
-        return runCatching { String(bytes.toByteArray(), Charsets.UTF_8) }.getOrNull()
+        if (bytes.size() == 0 || (bits > 0 && buffer and ((1 shl bits) - 1) != 0)) return null
+        return runCatching {
+            Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString()
+        }.getOrNull()
     }
 
     private const val BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="

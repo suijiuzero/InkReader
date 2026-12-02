@@ -43,17 +43,19 @@ class WifiUploadServer(
     }
 
     private fun handleUpload(session: IHTTPSession): Response {
+        val declaredSize = session.headers["content-length"]?.toLongOrNull()
+        if (declaredSize != null && declaredSize > MAX_BYTES_PER_FILE + 1024 * 1024) {
+            return newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json; charset=utf-8",
+                "{\"saved\":0,\"error\":\"file too large\"}")
+        }
         val tempFiles = linkedMapOf<String, String>()
         try {
             session.parseBody(tempFiles)
         } catch (e: Exception) {
             // 把原因带回去：网页端能看到失败信息，排查时也不用再猜
-            val reason = "${e.javaClass.simpleName}: ${e.message ?: ""}"
-                .replace("\"", "'")
-                .take(200)
             return newFixedLengthResponse(
                 Response.Status.BAD_REQUEST, "application/json; charset=utf-8",
-                "{\"saved\":0,\"error\":\"$reason\"}"
+                "{\"saved\":0,\"error\":\"invalid upload\"}"
             )
         }
         val saved = ArrayList<File>()
@@ -74,13 +76,30 @@ class WifiUploadServer(
                 FileNames.decodeUploadName(rawName),
                 fallback = "upload-${System.currentTimeMillis()}"
             )
-            val dest = FileNames.uniqueDest(inbox, name)
-            val ok = runCatching { temp.copyTo(dest, overwrite = true) }.isSuccess
-            if (ok) saved += dest else dest.delete()
+            // Publish only complete files. Reopening the drawer while a request is
+            // finishing must never expose half a book as ready to import.
+            val incoming = File(inbox, ".incoming")
+            val stage = runCatching {
+                check(incoming.isDirectory || incoming.mkdirs() || incoming.isDirectory)
+                File.createTempFile("upload-", ".part", incoming)
+            }.getOrNull() ?: continue
+            try {
+                temp.copyTo(stage, overwrite = true)
+                // Concurrent requests must choose a name and publish under one lock.
+                synchronized(UPLOAD_LOCK) {
+                    val dest = FileNames.uniqueDest(inbox, name)
+                    check(stage.renameTo(dest))
+                    saved += dest
+                }
+            } catch (_: Exception) {
+                // Leave no partially received book in the pending list.
+            } finally {
+                stage.delete()
+            }
         }
         if (saved.isNotEmpty()) onFiles(saved)
         return newFixedLengthResponse(
-            Response.Status.OK, "application/json; charset=utf-8",
+            if (saved.isEmpty()) Response.Status.BAD_REQUEST else Response.Status.OK, "application/json; charset=utf-8",
             "{\"saved\":${saved.size}}"
         )
     }
@@ -99,6 +118,7 @@ class WifiUploadServer(
         const val MAX_BYTES_PER_FILE = 1L * 1024 * 1024 * 1024
 
         private const val TOKEN_HEX_LENGTH = 32
+        private val UPLOAD_LOCK = Any()
 
         fun newToken(): String {
             val bytes = ByteArray(TOKEN_HEX_LENGTH / 2)
@@ -229,7 +249,9 @@ function uploadAll(files){
     });
     xhr.addEventListener('load',function(){
       done++;
-      if(xhr.status===200){
+      var result=null;
+      try{result=JSON.parse(xhr.responseText);}catch(e){}
+      if(xhr.status===200&&result&&result.saved>0){
         ok++;fill.style.width='100%';bar.classList.add('done');
         meta.innerHTML='<span class="ok">已收到</span>';
       }else{

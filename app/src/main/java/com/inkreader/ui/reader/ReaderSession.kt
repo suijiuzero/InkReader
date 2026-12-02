@@ -472,7 +472,10 @@ class ReaderSession(
             if (!isActive || serial != paginationSerial || chapter != chapterGeneration ||
                 layout != layoutGeneration || inputBlocks !== blocks) return@launch
             pages = result
-            val restoredOffset = pendingOffset ?: keepOffset
+            // A completed measurement must not rewind a scroll that the user has
+            // already started after the initial restore was consumed/cancelled.
+            val restoredOffset = if (prefs.pageMode == PageMode.SCROLL && jumpRequest == null) scrollOffset
+                else pendingOffset ?: keepOffset
             pageIndex = Paginator.pageForOffset(result, restoredOffset)
                 .coerceIn(0, (result.size - 1).coerceAtLeast(0))
             pendingOffset = null

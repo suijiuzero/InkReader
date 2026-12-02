@@ -16,11 +16,19 @@ internal object WifiInbox {
     /** 旧文件的保留时长：48 小时。 */
     const val MAX_AGE_MS = 48L * 60 * 60 * 1000
 
+    /** Only completed uploads appear here; staging directories are never importable. */
+    fun pendingFiles(dir: File): List<File> = dir.listFiles().orEmpty()
+        .filter { it.isFile }.sortedBy { it.lastModified() }
+
     /** 清掉 [dir] 里最后修改时间早于 `now - MAX_AGE_MS` 的文件/目录，返回删除数量。 */
     fun sweep(dir: File, now: Long = System.currentTimeMillis()): Int {
         val files = dir.listFiles() ?: return 0
         var deleted = 0
         files.forEach { file ->
+            if (file.name == ".incoming" && file.isDirectory) {
+                deleted += sweep(file, now)
+                return@forEach
+            }
             if (now - file.lastModified() > MAX_AGE_MS) {
                 val removed = runCatching { file.deleteRecursively() }.getOrDefault(false)
                 if (removed) deleted++

@@ -191,16 +191,6 @@ fun ShelfScreen(
     var showWifiSheet by remember { mutableStateOf(false) }
     // WiFi 传书交给导入流程的那批文件（收件目录里的 File）：导入成功后才删，取消则留着
     var wifiStaged by remember { mutableStateOf<List<File>>(emptyList()) }
-    var wifiImportPending by remember { mutableStateOf(false) }
-
-    // WiFi 传书导入结束后清掉收件目录里这批源文件；中断（可恢复）时先留着
-    LaunchedEffect(lib.importing, lib.recoveryAvailable, wifiImportPending) {
-        if (wifiImportPending && !lib.importing && !lib.recoveryAvailable) {
-            WifiInbox.discard(wifiStaged)
-            wifiStaged = emptyList()
-            wifiImportPending = false
-        }
-    }
     BackHandler(showAddSheet) { showAddSheet = false }
     BackHandler(showWifiSheet) { showWifiSheet = false }
     val p = LocalInkPalette.current
@@ -675,9 +665,15 @@ fun ShelfScreen(
                 showImportDialog = false
                 pendingUris = emptyList()
                 container.prefs.pendingImportUris = emptyList()
-                lib.import(uris, mode, title, options.mode, options, fileOrder)
-                // 导入结束后再删源文件（导入是异步的，且中断后还有恢复流程要读）
-                if (wifiStaged.isNotEmpty()) wifiImportPending = true
+                val staged = wifiStaged.filter { Uri.fromFile(it) in uris }
+                wifiStaged = emptyList()
+                // Completion belongs to the import job, so navigation cannot skip cleanup.
+                // Keep the originals after failed/partial imports for retry.
+                lib.import(uris, mode, title, options.mode, options, fileOrder) { bookId ->
+                    if (bookId != null && lib.importErrors.isEmpty() && !lib.recoveryAvailable) {
+                        WifiInbox.discard(staged)
+                    }
+                }
             }
         )
     }

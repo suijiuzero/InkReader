@@ -74,7 +74,7 @@ internal fun WifiTransferSheet(
         mutableStateListOf<File>().apply {
             // 兜底清一次 48 小时前的旧文件，再把现有文件列出来
             WifiInbox.sweep(inboxDir)
-            addAll(inboxDir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList())
+            addAll(WifiInbox.pendingFiles(inboxDir))
         }
     }
     var running by remember { mutableStateOf(false) }

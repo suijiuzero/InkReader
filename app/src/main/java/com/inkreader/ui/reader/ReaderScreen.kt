@@ -67,6 +67,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1649,6 +1650,11 @@ private fun ScrollingBody(
     val layouts = remember(layoutKey) { mutableStateMapOf<Pair<Int, Int>, TextLayoutResult>() }
     val textTops = remember(layoutKey) { mutableStateMapOf<Pair<Int, Int>, Float>() }
     val flow = session.flowBlocks
+    val manuallyDragging by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(manuallyDragging) {
+        // A user drag takes priority over a restore waiting for text measurement.
+        if (manuallyDragging && session.jumpRequest != null) session.consumeJumpRequest()
+    }
 
     if (flow.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1663,11 +1669,13 @@ private fun ScrollingBody(
             val idx = listState.firstVisibleItemIndex
             val item = session.flowBlocks.getOrNull(idx)
             val key = item?.let { it.chapterIndex to it.block.start }
-            Triple(idx, listState.firstVisibleItemScrollOffset, layouts[key])
-        }.distinctUntilChanged().collect { (idx, scroll, layout) ->
+            Triple(idx, listState.firstVisibleItemScrollOffset, layouts[key]) to
+                Pair(textTops[key] ?: 0f, session.jumpRequest)
+        }.distinctUntilChanged().collect { (position, state) ->
+            val (idx, scroll, layout) = position
+            val (top, jump) = state
             val item = session.flowBlocks.getOrNull(idx) ?: return@collect
-            if (item.chapterIndex == session.chapterIndex && session.jumpRequest == null) {
-                val top = textTops[item.chapterIndex to item.block.start] ?: 0f
+            if (item.chapterIndex == session.chapterIndex && jump == null) {
                 val y = (scroll - top).coerceAtLeast(0f)
                 val inBlock = layout?.let { it.getLineStart(it.getLineForVerticalPosition(y)) } ?: 0
                 session.updateScrollOffset(item.block.start + inBlock)

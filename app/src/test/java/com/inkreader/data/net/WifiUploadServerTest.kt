@@ -19,6 +19,18 @@ import java.util.concurrent.CopyOnWriteArrayList
  * 不涉及 Android 运行时，所以能在 JVM 单元测试里直接跑。
  */
 class WifiUploadServerTest {
+    @Test fun simultaneousUploadsNeverReplaceAnotherBook() {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val tasks = (0 until 8).map { i -> pool.submit<Int> {
+                post("/t/$token", "concurrent.txt", "payload-$i".toByteArray())
+            } }
+            assertTrue(tasks.all { it.get() == 200 })
+            assertEquals(8, WifiInbox.pendingFiles(inbox).size)
+            assertEquals((0 until 8).map { "payload-$it" }.toSet(), WifiInbox.pendingFiles(inbox).map { it.readText() }.toSet())
+        } finally { pool.shutdownNow() }
+    }
+
 
     private val token = "0123456789abcdef0123456789abcdef"
     private val port = 18790

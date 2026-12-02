@@ -72,7 +72,8 @@ class EpubParser : DocumentParser {
             val content = ex.paragraphs.joinToString("\n\n") { it.text }.trim()
             if (content.isEmpty()) return
             sourceBodies += content
-            val heading = ex.paragraphs.firstOrNull { it.level >= 0 }?.text?.trim()
+            val headingIndex = ex.paragraphs.indexOfFirst { it.level >= 0 }
+            val heading = ex.paragraphs.getOrNull(headingIndex)?.text?.trim()
             val title = heading?.takeIf { it.isNotEmpty() }?.take(240)
                 ?: ex.title?.takeIf { it.isNotBlank() }?.take(240)
                 ?: "第 ${parts.size + 1} 章"
@@ -90,8 +91,9 @@ class EpubParser : DocumentParser {
                 }
                 return
             }
-            val body = if (ex.paragraphs.size > 1 && ex.paragraphs.first().level >= 0)
-                ex.paragraphs.drop(1).joinToString("\n\n") { it.text }.trim() else content
+            val body = if (ex.paragraphs.size > 1 && headingIndex >= 0)
+                ex.paragraphs.filterIndexed { index, _ -> index != headingIndex }
+                    .joinToString("\n\n") { it.text }.trim() else content
             parts += ChapterSplitter.Part(title, body.ifEmpty { content })
         }
 

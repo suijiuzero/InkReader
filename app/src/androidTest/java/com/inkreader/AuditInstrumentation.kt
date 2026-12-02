@@ -71,6 +71,12 @@ class AuditInstrumentation : Instrumentation() {
                 SQLiteDatabase.openDatabase(getDatabasePath(name).path, factory, SQLiteDatabase.CREATE_IF_NECESSARY, errorHandler)
         }
         try {
+            if (auditArguments?.getString("numberedEpub") == "true") {
+                val input = File(targetContext.cacheDir, "numbered-epub-input.epub").takeIf { it.isFile }
+                val expected = File(targetContext.cacheDir, "numbered-epub-expected.json").takeIf { it.isFile }
+                val report = runBlocking { NumberedEpubChecks.run(isolated, input, expected) }
+                results.putString("stream", report.toString(2)); finish(-1, results); return
+            }
             if (auditArguments?.getString("epubAudit") == "true") {
                 startActivitySync(Intent(targetContext, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
