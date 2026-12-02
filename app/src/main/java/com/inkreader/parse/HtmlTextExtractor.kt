@@ -116,7 +116,7 @@ object HtmlTextExtractor {
                 i++
                 continue
             }
-            val tagEnd = html.indexOf('>', p)
+            val tagEnd = findTagEnd(html, p)
             val attrs = if (tagEnd < 0) "" else html.substring(p, tagEnd)
             val selfClosing = attrs.trimEnd().endsWith("/")
             i = if (tagEnd < 0) n else tagEnd + 1
@@ -237,7 +237,13 @@ object HtmlTextExtractor {
         var i = 0
         while (i < html.length) {
             if (html[i] == '<') {
-                val end = html.indexOf('>', i)
+                if (html.startsWith("<!--", i)) {
+                    val end = html.indexOf("-->", i + 4)
+                    if (end < 0) break
+                    i = end + 3
+                    continue
+                }
+                val end = findTagEnd(html, i + 1)
                 if (end < 0) break
                 i = end + 1
             } else {
@@ -246,6 +252,22 @@ object HtmlTextExtractor {
             }
         }
         return decodeEntities(sb.toString())
+    }
+
+    /** A quoted attribute may contain both angle brackets; HTML quotes have no backslash escape. */
+    private fun findTagEnd(html: String, start: Int): Int {
+        var i = start
+        while (i < html.length) {
+            when (val ch = html[i]) {
+                '>' -> return i
+                '\'', '"' -> {
+                    i = html.indexOf(ch, i + 1)
+                    if (i < 0) return -1
+                }
+            }
+            i++
+        }
+        return -1
     }
 
     /** 文本追加：普通模式下压缩连续空白；[preserveWs] 为 true（<pre> 内）时原样保留 */
