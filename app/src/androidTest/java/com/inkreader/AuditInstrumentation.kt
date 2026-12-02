@@ -70,17 +70,25 @@ class AuditInstrumentation : Instrumentation() {
             override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?, errorHandler: DatabaseErrorHandler?): SQLiteDatabase =
                 SQLiteDatabase.openDatabase(getDatabasePath(name).path, factory, SQLiteDatabase.CREATE_IF_NECESSARY, errorHandler)
         }
+        fun finishAudit(code: Int, data: Bundle) {
+            // finish() may terminate this process before a return/finally can clean up.
+            val cleaned = runCatching { root.deleteRecursively() && !root.exists() }.getOrDefault(false)
+            if (!cleaned) {
+                data.putString("stream", "FAILED audit temporary storage cleanup\n${data.getString("stream").orEmpty()}")
+            }
+            finish(if (cleaned) code else 0, data)
+        }
         try {
             if (auditArguments?.getString("shelfFastScroll") == "true") {
-                results.putString("stream", ShelfFastScrollChecks.run(this, isolated)); finish(-1, results); return
+                results.putString("stream", ShelfFastScrollChecks.run(this, isolated)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("seriesFormats") == "true") {
                 val report = runBlocking { SeriesFormatChecks.run(isolated, File(targetContext.cacheDir, "format-inputs")) }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("cacheLifecycle") == "true") {
                 val report = runBlocking { CacheLifecycleChecks.run(isolated, auditArguments?.getString("verifyCache") == "true") }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("realCorpus") == "true") {
                 val source = File(targetContext.cacheDir, "real-corpus")
@@ -88,36 +96,36 @@ class AuditInstrumentation : Instrumentation() {
                 val report = runBlocking { RealCorpusImportChecks.run(isolated, source, expected,
                     auditArguments?.getString("corpusBatch") == "true", auditArguments?.getString("corpusCold") == "true",
                     auditArguments?.getString("corpusProfile") == "true") }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("importWriteRollback") == "true") {
                 val report = runBlocking { ImportWriteRollbackChecks.run(isolated) }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("pdfPipeline") == "true") {
                 val report = runBlocking { PdfPipelineChecks.run(isolated, auditArguments?.getString("verifyPdfImages") != "false") }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("resplitParity") == "true") {
                 val inputs = (0..1).map { File(targetContext.cacheDir, "resplit-parity-$it.epub") }.filter { it.isFile }
                 val quick = auditArguments?.getString("diagnosticText") == "true"
                 val report = runBlocking { ResplitParityChecks.run(isolated, if (quick) inputs.take(1) else inputs,
                     auditArguments?.getString("verifyParity") == "true", quick) }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("richPipeline") == "true") {
                 val report = runBlocking { RichPipelineChecks.run(isolated) }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("epubPipeline") == "true") {
                 val report = runBlocking { EpubPipelineChecks.run(isolated) }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("numberedEpub") == "true") {
                 val input = File(targetContext.cacheDir, "numbered-epub-input.epub").takeIf { it.isFile }
                 val expected = File(targetContext.cacheDir, "numbered-epub-expected.json").takeIf { it.isFile }
                 val report = runBlocking { NumberedEpubChecks.run(isolated, input, expected) }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("epubAudit") == "true") {
                 startActivitySync(Intent(targetContext, MainActivity::class.java).apply {
@@ -177,16 +185,16 @@ class AuditInstrumentation : Instrumentation() {
                     }
                 }
                 results.putString("stream", checks)
-                finish(-1, results)
+                finishAudit(-1, results)
                 return
             }
             if (auditArguments?.getString("duplicateImport") == "true") {
                 val report = runBlocking { DuplicateChapterImportChecks.run(isolated) }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("exportUi") == "true") {
                 val checks = ExportUiChecks.run(this, isolated)
-                results.putString("stream", "PASS ${checks.size} export UI checks\n" + checks.joinToString("\n")); finish(-1, results); return
+                results.putString("stream", "PASS ${checks.size} export UI checks\n" + checks.joinToString("\n")); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("exportFiles") == "true") {
                 ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(
@@ -194,36 +202,36 @@ class AuditInstrumentation : Instrumentation() {
                 )).use { it.readBytes() }
                 Thread.sleep(800)
                 val report = runBlocking { ExportChecks.run(this@AuditInstrumentation, isolated, auditArguments?.getString("exportStress") == "true") }
-                results.putString("stream", report.toString(2)); finish(-1, results); return
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("documentImages") == "true") {
                 val report = ImageReaderChecks.run(this, isolated)
                 results.putString("stream", report.toString(2))
-                finish(-1, results)
+                finishAudit(-1, results)
                 return
             }
             if (auditArguments?.getString("docxImport") == "true") {
                 val report = runBlocking { DocxImportChecks.run(isolated) }
                 results.putString("stream", report.toString(2))
-                finish(-1, results)
+                finishAudit(-1, results)
                 return
             }
             if (auditArguments?.getString("resplitBackground") == "true") {
                 passed += ImportBackgroundChecks.run(this, isolated, resplit = true)
                 results.putString("stream", passed.joinToString("\n"))
-                finish(-1, results)
+                finishAudit(-1, results)
                 return
             }
             if (auditArguments?.getString("resplitFileReuse") == "true") {
                 val checks = runBlocking { LargeImportChecks.checkResplitFileReuse(isolated) }
                 results.putString("stream", checks.joinToString("\n"))
-                finish(-1, results)
+                finishAudit(-1, results)
                 return
             }
             if (auditArguments?.getString("largeImportUi") == "true") {
                 passed += ImportBackgroundChecks.run(this, isolated)
                 results.putString("stream", "PASS ${passed.size} background import checks\n" + passed.joinToString("\n"))
-                finish(-1, results)
+                finishAudit(-1, results)
                 return
             }
             if (auditArguments?.getString("largeImport") == "true") {
@@ -238,7 +246,7 @@ class AuditInstrumentation : Instrumentation() {
                         includeStreaming = auditArguments?.getString("includeStreaming") == "true")
                 }
                 results.putString("stream", report.toString(2))
-                finish(-1, results)
+                finishAudit(-1, results)
                 return
             }
             if (auditArguments?.getString("sourceV2") == "true" || auditArguments?.getString("sourceV3") == "true") {
@@ -251,47 +259,47 @@ class AuditInstrumentation : Instrumentation() {
                     finally { repository.db.close() }
                 }
                 results.putString("stream", report.toString(2))
-                finish(if (report.getInt("failed") == 0) -1 else 0, results)
+                finishAudit(if (report.getInt("failed") == 0) -1 else 0, results)
                 return
             }
             if (auditArguments?.getString("dailyLogic") == "true") {
                 val report = runBlocking { DailyUsageChecks.run(this@AuditInstrumentation, isolated) }
                 results.putString("stream", report.toString(2))
-                finish(if (report.getInt("failed") == 0) -1 else 0, results)
+                finishAudit(if (report.getInt("failed") == 0) -1 else 0, results)
                 return
             }
             if (auditArguments?.getString("codeAudit") == "true") {
                 val report = CodeAuditChecks.run(this, isolated)
-                results.putString("stream", report.toString(2)); finish(if (report.getInt("failed") == 0) -1 else 0, results); return
+                results.putString("stream", report.toString(2)); finishAudit(if (report.getInt("failed") == 0) -1 else 0, results); return
             }
             if (auditArguments?.getString("readerBackgrounds") == "true") {
                 val report = ReaderBackgroundChecks.run(this, isolated, auditArguments?.getString("backgroundAuto") == "true")
-                results.putString("stream", report.toString(2)); finish(if (report.getInt("failed") == 0) -1 else 0, results); return
+                results.putString("stream", report.toString(2)); finishAudit(if (report.getInt("failed") == 0) -1 else 0, results); return
             }
             if (auditArguments?.getString("generatedCovers") == "true") {
-                results.putString("stream", GeneratedCoverChecks.run(this, isolated)); finish(-1, results); return
+                results.putString("stream", GeneratedCoverChecks.run(this, isolated)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("shelfHome") == "true") {
-                results.putString("stream", ShelfHomeChecks.run(this, isolated)); finish(-1, results); return
+                results.putString("stream", ShelfHomeChecks.run(this, isolated)); finishAudit(-1, results); return
             }
             val autoTurnOnly = auditArguments?.getString("autoTurn") == "true"
             val libraryActionsOnly = auditArguments?.getString("libraryActions") == "true"
             if (auditArguments?.getString("navigation") == "true" || autoTurnOnly || libraryActionsOnly) {
                 passed += NavigationChecks.run(this, isolated, autoTurnOnly, libraryActionsOnly)
                 results.putString("stream", "PASS ${passed.size} navigation checks\n" + passed.joinToString("\n"))
-                finish(-1, results)
+                finishAudit(-1, results)
                 return
             }
             if (auditArguments?.getString("recognition") == "true") {
                 val report = runBlocking { RecognitionChecks.run(this@AuditInstrumentation, isolated) }
                 results.putString("stream", report.toString(2))
-                finish(if (report.getInt("failed") == 0) -1 else 0, results)
+                finishAudit(if (report.getInt("failed") == 0) -1 else 0, results)
                 return
             }
             if (auditArguments?.getString("stress") != null) {
                 val report = runBlocking { StressChecks.run(this@AuditInstrumentation, isolated, auditArguments!!.getString("stress")!!) }
                 results.putString("stream", report.toString(2))
-                finish(if (report.getInt("failed") == 0) -1 else 0, results)
+                finishAudit(if (report.getInt("failed") == 0) -1 else 0, results)
                 return
             }
             if (auditArguments?.getString("importOrder") == "true") {
@@ -300,7 +308,7 @@ class AuditInstrumentation : Instrumentation() {
                     try { passed += ImportOrderChecks.run(isolated, repo) } finally { repo.db.close() }
                 }
                 results.putString("stream", "PASS ${passed.size} import order checks\n" + passed.joinToString("\n"))
-                finish(-1, results)
+                finishAudit(-1, results)
                 return
             }
             runBlocking {
@@ -651,12 +659,10 @@ class AuditInstrumentation : Instrumentation() {
                 editorContainer.repo.db.close()
             }
             results.putString("stream", "PASS ${passed.size} device checks\n" + passed.joinToString("\n"))
-            root.deleteRecursively()
-            finish(-1, results)
+            finishAudit(-1, results)
         } catch (t: Throwable) {
             results.putString("stream", "FAILED after ${passed.size} checks\n" + t.stackTraceToString())
-            root.deleteRecursively()
-            finish(0, results)
+            finishAudit(0, results)
         } finally {
             root.deleteRecursively()
         }
