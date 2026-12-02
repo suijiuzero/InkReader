@@ -27,7 +27,7 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
     ): Int {
         val root = File(context.cacheDir, "resplit-source").apply { mkdirs() }
         val temporary = ArrayList<File>()
-        try { BookSource.create(root, book.id, chapters, files).use { source ->
+        try { BookSource.create(root, book.id, chapters, files, BookSource.preserveStructure(book, chapters)).use { source ->
             require(options.sourceFingerprint.isEmpty() || options.sourceFingerprint == source.fingerprint) { "Source changed; reopen recognition center" }
             progress(.08f)
             val oldMarks = db.marksOf(book.id)
@@ -58,6 +58,8 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
                 val memory = if (options.useSavedCorrections) ChapterCorrections.resolve(original.lines, corrections.load(book.id)) else null
                 val effective = options.copy(stripLeadingTitle = false,
                     reconstructedFirstTitle = chapters.firstOrNull()?.title.orEmpty(),
+                    reconstructedHeadingOrdinals = source.headingOrdinals,
+                    reconstructedTrustedStructure = book.sourceType == SourceType.EPUB,
                     ignoredHeadingLines = (memory?.ignored.orEmpty() - options.forcedHeadingLines) + options.ignoredHeadingLines,
                     forcedHeadingLines = (memory?.confirmed.orEmpty() - options.ignoredHeadingLines) + options.forcedHeadingLines)
                 val document = PreparedTxt(original, CharsetDetector.Result(Charsets.UTF_8, 0), source.fingerprint, effective, planCache = planCache)

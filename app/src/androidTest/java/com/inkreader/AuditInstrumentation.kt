@@ -71,6 +71,21 @@ class AuditInstrumentation : Instrumentation() {
                 SQLiteDatabase.openDatabase(getDatabasePath(name).path, factory, SQLiteDatabase.CREATE_IF_NECESSARY, errorHandler)
         }
         try {
+            if (auditArguments?.getString("importWriteRollback") == "true") {
+                val report = runBlocking { ImportWriteRollbackChecks.run(isolated) }
+                results.putString("stream", report.toString(2)); finish(-1, results); return
+            }
+            if (auditArguments?.getString("pdfPipeline") == "true") {
+                val report = runBlocking { PdfPipelineChecks.run(isolated, auditArguments?.getString("verifyPdfImages") != "false") }
+                results.putString("stream", report.toString(2)); finish(-1, results); return
+            }
+            if (auditArguments?.getString("resplitParity") == "true") {
+                val inputs = (0..1).map { File(targetContext.cacheDir, "resplit-parity-$it.epub") }.filter { it.isFile }
+                val quick = auditArguments?.getString("diagnosticText") == "true"
+                val report = runBlocking { ResplitParityChecks.run(isolated, if (quick) inputs.take(1) else inputs,
+                    auditArguments?.getString("verifyParity") == "true", quick) }
+                results.putString("stream", report.toString(2)); finish(-1, results); return
+            }
             if (auditArguments?.getString("richPipeline") == "true") {
                 val report = runBlocking { RichPipelineChecks.run(isolated) }
                 results.putString("stream", report.toString(2)); finish(-1, results); return

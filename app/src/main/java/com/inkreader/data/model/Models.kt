@@ -98,6 +98,10 @@ data class SplitOptions(
     val detectUnnumberedTitles: Boolean = false,
     /** Existing first chapter metadata, supplied only while reconstructing a book for resplitting. */
     val reconstructedFirstTitle: String = "",
+    /** Session-only boundary evidence, as nonblank-line ordinals in the reconstructed source. */
+    val reconstructedHeadingOrdinals: Set<Int> = emptySet(),
+    /** EPUB spine metadata is authoritative; inferred text boundaries still allow new headings. */
+    val reconstructedTrustedStructure: Boolean = false,
     /** Trained on-device model suggests extra boundaries for explicit review; never auto-cuts. */
     val modelSuggestions: Boolean = false
 )

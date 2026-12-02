@@ -49,7 +49,7 @@ class PdfParser : DocumentParser {
             } else 0f
 
             var media = EmbeddedImages()
-            val pictures = PdfEmbeddedImages.collect(document, media, decode = styledChars > 0)
+            val pictures = PdfEmbeddedImages.collect(document, media, decode = styledChars > 0, activePages = stripper.imageOperators)
             val content = when {
                 styledChars > 0 && ratio in 0.7f..1.35f -> buildFromPages(pages, pictures)
                 else -> {
@@ -195,9 +195,16 @@ class PdfParser : DocumentParser {
      * 同时用 [processTextPosition] 统计字形字符数，作为「收集是否完整」的校验依据。
      */
     private class StyledStripper : PDFTextStripper() {
+        val imageOperators = java.util.IdentityHashMap<com.tom_roush.pdfbox.cos.COSDictionary, Boolean>()
+        private var operatorPage: com.tom_roush.pdfbox.cos.COSDictionary? = null
+        override fun processOperator(operator: com.tom_roush.pdfbox.contentstream.operator.Operator?, operands: MutableList<com.tom_roush.pdfbox.cos.COSBase>?) {
+            val name = operator?.name
+            if (name == "Do" || name == "BI") operatorPage?.let { imageOperators[it] = true }
+            super.processOperator(operator, operands)
+        }
 
 
-        private val result = ArrayList<MutableList<PdfParagraphs.Line>>()
+        private val pageLines = java.util.IdentityHashMap<com.tom_roush.pdfbox.cos.COSDictionary, MutableList<PdfParagraphs.Line>>()
         private var current: MutableList<PdfParagraphs.Line>? = null
         private val buf = StringBuilder()
         private var lineSize = 0f
@@ -210,7 +217,7 @@ class PdfParser : DocumentParser {
 
         fun run(document: PDDocument): List<List<PdfParagraphs.Line>> {
             getText(document)
-            return result
+            return document.pages.map { pageLines[it.cosObject].orEmpty() }
         }
 
         override fun processTextPosition(text: TextPosition?) {
@@ -219,9 +226,11 @@ class PdfParser : DocumentParser {
         }
 
         override fun startPage(page: PDPage) {
+            operatorPage = page.cosObject
+            imageOperators[page.cosObject] = false
             super.startPage(page)
             flushLine()
-            current = ArrayList<PdfParagraphs.Line>().also { result += it }
+            current = ArrayList<PdfParagraphs.Line>().also { pageLines[page.cosObject] = it }
             lineY = Float.NaN
         }
 
@@ -229,6 +238,7 @@ class PdfParser : DocumentParser {
             flushLine()
             super.endPage(page)
             current = null
+            operatorPage = null
         }
 
         override fun writeString(text: String?, positions: MutableList<TextPosition>?) {

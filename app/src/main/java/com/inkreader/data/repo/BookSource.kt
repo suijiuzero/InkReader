@@ -12,8 +12,9 @@ import java.io.Reader
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 
-/** 用与旧重分章相同的标题拼接规则逐段重建源文件，并记录原章节的源坐标。 */
-class BookSource(val file: File, val starts: IntArray, val lengths: IntArray, val fingerprint: String) : Closeable {
+/** Rebuild current library text while retaining metadata boundaries and body coordinates. */
+class BookSource(val file: File, val starts: IntArray, val lengths: IntArray, val fingerprint: String,
+    val headingOrdinals: Set<Int> = emptySet()) : Closeable {
     override fun close() { file.delete() }
     companion object {
         private fun checkpoint() { if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException() }
@@ -23,7 +24,12 @@ class BookSource(val file: File, val starts: IntArray, val lengths: IntArray, va
             for (i in title.indices) { if (c < 0 || c.toChar() != title[i]) return@use false; c = reader.read() }
             true
         }
-        fun create(root: File, bookId: Long, chapters: List<Chapter>, files: FileStore): BookSource {
+        fun preserveStructure(book: com.inkreader.data.model.Book, chapters: List<Chapter>): Boolean =
+            com.inkreader.parse.ReconstructedHeadings.canPreserve(chapters.map { it.title },
+                book.sourceType == com.inkreader.data.model.SourceType.EPUB)
+
+        fun create(root: File, bookId: Long, chapters: List<Chapter>, files: FileStore,
+            preserveStructure: Boolean = false): BookSource {
             check(root.isDirectory || root.mkdirs())
             val file = File.createTempFile("book-$bookId-", ".txt", root)
             val starts = IntArray(chapters.size); val lengths = IntArray(chapters.size)
@@ -31,25 +37,31 @@ class BookSource(val file: File, val starts: IntArray, val lengths: IntArray, va
             val digest = MessageDigest.getInstance("SHA-256")
             val writer = DigestOutputStream(output, digest).writer(Charsets.UTF_8)
             var position = 0
-            fun append(text: String) { writer.write(text); position += text.length }
+            val headings = HashSet<Int>()
+            val counter = com.inkreader.parse.ReconstructedHeadings.Counter()
+            fun append(text: String) { writer.write(text); position += text.length; if (preserveStructure) counter.append(text) }
             try {
                 for ((i, chapter) in chapters.withIndex()) {
                     checkpoint()
                     if (position > 0) append("\n\n")
                     val title = chapter.title.trim()
-                    if (title.isNotEmpty() && !ChapterSplitter.isFallbackSectionTitle(title) && !bodyStartsWith(files.file(chapter.fileName), title)) append(title + "\n\n")
+                    if (preserveStructure) {
+                        headings += counter.nextOrdinal
+                        append(title + "\n\n")
+                    } else if (title.isNotEmpty() && !ChapterSplitter.isFallbackSectionTitle(title) && !bodyStartsWith(files.file(chapter.fileName), title)) append(title + "\n\n")
                     starts[i] = position
                     AtomicFile(files.file(chapter.fileName)).openRead().bufferedReader().use { reader ->
                         val buffer = CharArray(16384)
                         while (true) { checkpoint(); val n = reader.read(buffer); if (n < 0) break
                             writer.write(buffer, 0, n); position += n
+                            if (preserveStructure) counter.append(java.nio.CharBuffer.wrap(buffer, 0, n))
                             if (position > 200000000) throw ParseException(ParseErrorCode.TOO_LARGE)
                         }
                     }
                     lengths[i] = position - starts[i]
                 }
                 writer.flush(); atomic.finishWrite(output)
-                return BookSource(file, starts, lengths, digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) })
+                return BookSource(file, starts, lengths, digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }, headings)
             } catch (t: Throwable) { atomic.failWrite(output); file.delete(); throw t }
         }
     }

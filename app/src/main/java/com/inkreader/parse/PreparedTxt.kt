@@ -193,6 +193,7 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
         return kept
     }
     private fun assemble(): List<Section> {
+        val preserveBoundaries = options.mode == SplitMode.SMART && options.reconstructedHeadingOrdinals.isNotEmpty()
         if (text.length == 0) return emptyList()
         if (options.mode == SplitMode.PER_FILE) return listOf(Section("正文", listOf(Piece(0, text.length))))
         if (options.mode == SplitMode.FIXED_SIZE || plan.headings.isEmpty())
@@ -214,7 +215,7 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
             val end = plan.headings.getOrNull(position + 1) ?: text.lines.size
             var stop = end
             val peeled = ArrayList<Int>()
-            if (position < plan.headings.lastIndex) {
+            if (position < plan.headings.lastIndex && !preserveBoundaries) {
                 while (stop > start + 1) {
                     val value = text.lines[stop - 1].trim()
                     if (value.isBlank()) { stop--; continue }
@@ -238,7 +239,7 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
             }
             range(start + 1, stop)?.let { if (pieces.isNotEmpty()) pieces += literal("\n\n"); pieces += it }
             val section = Section(if (options.cleanWatermark) ChapterSplitter.cleanChapterTitle(rawTitle) else rawTitle, omitDuplicateHeaders(pieces), volume)
-            result += chunks(section, ChapterSplitter.MAX_CHAPTER_CHARS, true)
+            result += if (preserveBoundaries) listOf(section) else chunks(section, ChapterSplitter.MAX_CHAPTER_CHARS, true)
             carry = peeled.map { Piece(text.starts[it], text.ends[it]) }
         }
         return result

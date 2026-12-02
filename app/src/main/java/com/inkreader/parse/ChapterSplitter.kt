@@ -183,6 +183,12 @@ object ChapterSplitter {
             listOf(cnChapOnlyTitle, cnLabeledTitleChap, cnBracketTitleChap, enChapOnlyTitle).any { it.matches(title) }
     }
 
+    internal fun hasExplicitNumberedHeading(raw: String): Boolean {
+        val title = headingText(raw)
+        return chapterOrderFromTitle(title) != null &&
+            listOf(cnTitle, cnLabeledTitle, cnBracketTitle, enTitle, upperTitle).any { it.matches(title) }
+    }
+
     internal fun isBookendTitle(raw: String): Boolean {
         val title = headingText(raw)
         return title.length in 1..44 && TITLE_FORBIDDEN_END.indexOf(title.last()) < 0 &&
@@ -480,10 +486,15 @@ object ChapterSplitter {
             trace?.fallback = true
             return splitBySize(if (options.cleanWatermark) cleanBodyWatermarks(text) else text, fallbackTitle)
         }
-        return assembleParts(lines, text, plan.headings, fallbackTitle, options.cleanWatermark, trace, plan.mergeLeadingBody, plan.omittedHeadingLines)
+        return assembleParts(lines, text, plan.headings, fallbackTitle, options.cleanWatermark, trace, plan.mergeLeadingBody, plan.omittedHeadingLines,
+            options.mode == SplitMode.SMART && options.reconstructedHeadingOrdinals.isNotEmpty())
     }
 
     fun plan(lines: List<String>, totalChars: Int, options: SplitOptions): ChapterPlan {
+        if (options.mode == SplitMode.SMART && options.reconstructedHeadingOrdinals.isNotEmpty())
+            return ReconstructedHeadings.plan(lines, options.reconstructedHeadingOrdinals, options,
+                if (options.reconstructedTrustedStructure) null else plan(lines, totalChars,
+                    options.copy(reconstructedHeadingOrdinals = emptySet(), reconstructedTrustedStructure = false)))
         if (options.mode == SplitMode.CUSTOM && options.customPattern.isNotBlank()) {
             val regex = buildCustomRegex(options.customPattern.trim())
             val matched = regex?.let { findTitleLines(lines, listOf(it), contextGated = false, canonical = false) }.orEmpty()
@@ -1085,7 +1096,8 @@ object ChapterSplitter {
         cleanWatermark: Boolean,
         trace: AnalysisTrace? = null,
         mergeLeadingBody: Boolean = false,
-        omittedHeadingLines: Set<Int> = emptySet()
+        omittedHeadingLines: Set<Int> = emptySet(),
+        preserveBoundaries: Boolean = false
     ): List<Part> {
         val parts = ArrayList<Part>()
 
@@ -1129,7 +1141,7 @@ object ChapterSplitter {
                 else (lineIdx + 1 until endIdx).filterNot { it in omittedHeadingLines }.map { lines[it] }
             val hasNext = i + 1 < chosen.size
             val (keptLines, peeled) =
-                if (hasNext) peelTrailingUpperTitles(bodyLines) else bodyLines to emptyList()
+                if (hasNext && !preserveBoundaries) peelTrailingUpperTitles(bodyLines) else bodyLines to emptyList()
 
             var body = keptLines.joinToString("\n").trim()
             if (carryTitles.isNotEmpty()) {
@@ -1149,7 +1161,7 @@ object ChapterSplitter {
             carryTitles = peeled.joinToString("\n")
 
             // 单章过长时再按字数拆
-            if (body.length > MAX_CHAPTER_CHARS) {
+            if (body.length > MAX_CHAPTER_CHARS && !preserveBoundaries) {
                 trace?.fallback = true
                 parts += splitBySize(body, title, MAX_CHAPTER_CHARS).mapIndexed { chunk, part ->
                     part.copy(title = if (chunk == 0) title else "$title（${chunk + 1}）", volume = chapterVolume)

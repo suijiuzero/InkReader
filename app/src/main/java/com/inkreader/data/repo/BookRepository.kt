@@ -107,13 +107,17 @@ class BookRepository(context: Context) {
             return bookWrite(bookId) {
                 runInterruptible {
                     val chapters = db.chaptersOf(bookId)
-                    val source = BookSource.create(File(appContext.cacheDir, "resplit-source"), bookId, chapters, files)
+                    val book = checkNotNull(db.getBook(bookId))
+                    val source = BookSource.create(File(appContext.cacheDir, "resplit-source"), bookId, chapters, files,
+                        BookSource.preserveStructure(book, chapters))
                     created = source
                     var selected = options.copy(
                         stripLeadingTitle = false,
                         textEncoding = "UTF-8",
                         sourceFingerprint = source.fingerprint,
-                        reconstructedFirstTitle = chapters.firstOrNull()?.title.orEmpty()
+                        reconstructedFirstTitle = chapters.firstOrNull()?.title.orEmpty(),
+                        reconstructedHeadingOrdinals = source.headingOrdinals,
+                        reconstructedTrustedStructure = book.sourceType == SourceType.EPUB
                     )
                     if (options.useSavedCorrections) {
                         indexedTxt.withDocument(source.file.name, selected, { source.file.inputStream() }) { document ->
@@ -184,7 +188,7 @@ class BookRepository(context: Context) {
         cancellation: CoroutineContext, receipt: String = "", onSaved: (Int, Int) -> Unit = { _, _ -> }): Pair<Long, Int> {
         val title = customTitle?.takeIf { it.isNotBlank() } ?: document.title ?: ChapterSplitter.titleFromFileName(name)
         val staged = ArrayList<String>()
-        val result = try { db.inTransaction {
+        val result = try { ImportWriteQueue(files::write) { cancellation.ensureActive() }.use { writer -> db.inTransaction {
             val id = db.insertBook(Book(title = title, sourceType = SourceType.TXT, coverHue = hueFromString(title), createdAt = now()))
             check(id > 0)
             var chars = 0
@@ -193,7 +197,10 @@ class BookRepository(context: Context) {
             for ((i, section) in document.sections.withIndex()) {
                 cancellation.ensureActive()
                 val fileName = files.newFileName(); staged += fileName
-                val count = document.reader(section).use { files.write(fileName, it) }
+                val count = if (document.sections.size >= 16 && section.length <= 120000) {
+                    val body = document.body(section)
+                    writer.submit(fileName, body); body.length
+                } else document.reader(section).use { files.write(fileName, it) }
                 chars += count
                 val heading = if (options.mode == SplitMode.PER_FILE) ChapterSplitter.titleFromFileName(name) else section.title
                 check(db.insertChapter(Chapter(bookId = id, indexInBook = i, title = heading, fileName = fileName,
@@ -203,13 +210,13 @@ class BookRepository(context: Context) {
                     onSaved(i + 1, document.sections.size); lastProgress = now
                 }
             }
-            cancellation.ensureActive()
+            writer.finish(); cancellation.ensureActive()
             check(document.sections.isNotEmpty())
             if (chars == 0) throw ParseException(ParseErrorCode.NO_CONTENT)
             db.updateBookStats(id, document.sections.size, chars)
             recordImportReceipt(receipt, id)
             id to document.sections.size
-        } } catch (t: Throwable) { staged.forEach { files.deleteChapter(it) }; throw t }
+        } } } catch (t: Throwable) { staged.forEach { files.deleteChapter(it) }; throw t }
         if (options.rememberCorrections && (options.ignoredHeadingLines.isNotEmpty() || options.forcedHeadingLines.isNotEmpty())) {
             runCatching { corrections.save(result.first, document.fingerprint,
                 ChapterCorrections.captureChoices(document.text.lines, options.ignoredHeadingLines, options.forcedHeadingLines)) }
@@ -655,7 +662,7 @@ class BookRepository(context: Context) {
             (parsed.metaTitle?.length ?: 0) + parsed.author.length + parsed.textPreview.length
         val choiceBytes = (key.name.length.toLong() + key.options.customPattern.length + key.options.sourceFingerprint.length +
             key.options.textEncoding.length + key.options.reconstructedFirstTitle.length) * 2 +
-            (key.options.ignoredHeadingLines.size.toLong() + key.options.forcedHeadingLines.size) * 64
+            (key.options.ignoredHeadingLines.size.toLong() + key.options.forcedHeadingLines.size + key.options.reconstructedHeadingOrdinals.size) * 64
         val estimate = chars * 2 + imageBytes + parsed.parts.size * 256L +
             parsed.sourceParts.orEmpty().size * 64L + parsed.images.size * 256L + choiceBytes
         if (imageBytes > 4L * 1024 * 1024 || estimate > 32L * 1024 * 1024) return
@@ -669,7 +676,8 @@ class BookRepository(context: Context) {
             images = detached, release = {}))
     }
     private fun parsedKey(digest: String, name: String, options: SplitOptions) = ParsedKey(digest, name, options.copy(
-        ignoredHeadingLines = options.ignoredHeadingLines.toSet(), forcedHeadingLines = options.forcedHeadingLines.toSet()))
+        ignoredHeadingLines = options.ignoredHeadingLines.toSet(), forcedHeadingLines = options.forcedHeadingLines.toSet(),
+        reconstructedHeadingOrdinals = options.reconstructedHeadingOrdinals.toSet()))
     private fun cachedDocument(key: ParsedKey): FileParse? = preparedDocument?.takeIf { it.key == key }?.let {
         preparedDocumentCacheHits++; it.value.copy(release = {})
     }
@@ -888,7 +896,7 @@ class BookRepository(context: Context) {
             ?: fileTitle
 
         val staged = ArrayList<String>()
-        val result = try { db.inTransaction {
+        val result = try { ImportWriteQueue(files::write) { cancellation.ensureActive() }.use { writer -> db.inTransaction {
         val bookId = db.insertBook(
             Book(
                 title = title,
@@ -907,7 +915,8 @@ class BookRepository(context: Context) {
             val body = prepareBody(sourceType, p.content, parsedFile.images)
             val fileName = files.newFileName()
             staged += fileName
-            writeChapter(fileName, body)
+            if (parts.size >= 16 && body.rich == null && body.text.length <= 120000) writer.submit(fileName, body.text)
+            else writeChapter(fileName, body)
             val chTitle = p.title.ifBlank { appContext.getString(R.string.label_chapter_n, i + 1) }
             val vol = ChapterSplitter.detectVolumeFromChapter(chTitle, body.text, p.volume, name)
             val newId = db.insertChapter(
@@ -925,12 +934,12 @@ class BookRepository(context: Context) {
             inserted++
             totalChars += body.text.length
         }
-        cancellation.ensureActive()
+        writer.finish(); cancellation.ensureActive()
         db.updateBookStats(bookId, inserted, totalChars)
         check(inserted > 0) { "no chapters imported" }
         recordImportReceipt(receipt, bookId)
         bookId to inserted
-        } } catch (t: Throwable) {
+        } } } catch (t: Throwable) {
             staged.forEach { files.deleteChapter(it) }
             throw t
         }
@@ -1386,6 +1395,10 @@ class BookRepository(context: Context) {
         // 旧锚点以实际正文为基准，标题的插入也计入坐标；上限在每次追加前检查。
         val oldMarks = db.marksOf(bookId)
         val fullSb = StringBuilder()
+        val preserveStructure = BookSource.preserveStructure(book, oldChapters)
+        val headingOrdinals = HashSet<Int>()
+        val sourceCounter = com.inkreader.parse.ReconstructedHeadings.Counter()
+        fun appendSource(value: String) { fullSb.append(value); if (preserveStructure) sourceCounter.append(value) }
         val oldChapterGlobalStarts = IntArray(oldChapters.size)
         val oldLengths = IntArray(oldChapters.size)
         val oldPlain = BooleanArray(oldChapters.size)
@@ -1396,10 +1409,11 @@ class BookRepository(context: Context) {
             if (files.file(ch.fileName).length() > charBudget * 4L) return -1
             val body = files.read(ch.fileName)
             val realTitle = ch.title.isNotBlank() && !ChapterSplitter.isFallbackSectionTitle(ch.title)
-            val heading = if (realTitle && !body.trim().startsWith(ch.title.trim())) "${ch.title.trim()}\n\n" else ""
+            val heading = if (preserveStructure || realTitle && !body.trim().startsWith(ch.title.trim())) "${ch.title.trim()}\n\n" else ""
             if (fullSb.length.toLong() + body.length + heading.length + 2 > charBudget) return -1
-            if (fullSb.isNotEmpty()) fullSb.append("\n\n")
-            fullSb.append(heading)
+            if (fullSb.isNotEmpty()) appendSource("\n\n")
+            if (preserveStructure) headingOrdinals += sourceCounter.nextOrdinal
+            appendSource(heading)
             oldChapterGlobalStarts[i] = fullSb.length
             oldLengths[i] = body.length
             oldPlain[i] = !files.hasRich(ch.fileName)
@@ -1409,7 +1423,7 @@ class BookRepository(context: Context) {
                     oldRich += fullSb.length to it
                 }
             }
-            fullSb.append(body)
+            appendSource(body)
         }
         val fullText = fullSb.toString()
         if (fullText.isBlank()) return oldChapters.size
@@ -1427,6 +1441,8 @@ class BookRepository(context: Context) {
         val memory = if (saved.isEmpty()) null else ChapterCorrections.resolve(normalized.split('\n'), saved)
         val effectiveOptions = options.copy(
             reconstructedFirstTitle = oldChapters.first().title,
+            reconstructedHeadingOrdinals = headingOrdinals,
+            reconstructedTrustedStructure = book.sourceType == SourceType.EPUB,
             ignoredHeadingLines = (memory?.ignored.orEmpty() - options.forcedHeadingLines) + options.ignoredHeadingLines,
             forcedHeadingLines = (memory?.confirmed.orEmpty() - options.ignoredHeadingLines) + options.forcedHeadingLines)
         onProgress(.12f)
@@ -1434,9 +1450,16 @@ class BookRepository(context: Context) {
         if (newParts.isEmpty()) return oldChapters.size
         onProgress(.20f)
         val outputBodies = newParts.map { it.content }
+        val sameStructure = preserveStructure && options.mode == SplitMode.SMART && newParts.size == oldChapters.size &&
+            newParts.indices.all { i -> newParts[i].title == oldChapters[i].title &&
+                newParts[i].content.length == oldLengths[i] &&
+                fullText.regionMatches(oldChapterGlobalStarts[i], newParts[i].content, 0, oldLengths[i]) }
         val oldPosition = oldChapterGlobalStarts.getOrElse(book.lastChapterIndex) { 0 } + book.lastCharOffset
-        val mappings = if (oldMarks.isNotEmpty() || oldRich.isNotEmpty()) TextRemap.align(fullText, outputBodies) else null
-        val (safeLastChap, safeOffset) = if (mappings == null) {
+        val mappings = if (!sameStructure && (oldMarks.isNotEmpty() || oldRich.isNotEmpty())) TextRemap.align(fullText, outputBodies) else null
+        val (safeLastChap, safeOffset) = if (sameStructure) {
+            val chapter = book.lastChapterIndex.coerceIn(oldChapters.indices)
+            chapter to book.lastCharOffset.coerceIn(0, oldLengths[chapter])
+        } else if (mappings == null) {
             TextRemap.locateAligned(fullText, outputBodies, oldPosition)
         } else TextRemap.locate(mappings, oldPosition)
         onProgress(.24f)
@@ -1498,7 +1521,7 @@ class BookRepository(context: Context) {
             com.inkreader.parse.ParseCancellation.checkpoint()
             onProgress(.3f + .55f * i / newParts.size)
             // 已落盘的是显示正文，绝不能再次解释为 Markdown。
-            val body = ChapterBody(p.content, mappings?.let { mappedRich(p.content, it[i]) })
+            val body = ChapterBody(p.content, if (sameStructure) oldMetadata[i] else mappings?.let { mappedRich(p.content, it[i]) })
             // Reuse only when both the complete body and its image/style metadata
             // are identical. Retained files must never enter rollback cleanup.
             // Retained files never enter the rollback list for newly staged writes.
@@ -1513,7 +1536,7 @@ class BookRepository(context: Context) {
                 writeChapter(it, body)
             }
             val chTitle = p.title.ifBlank { appContext.getString(R.string.label_chapter_n, i + 1) }
-            val vol = ChapterSplitter.detectVolumeFromChapter(chTitle, body.text, p.volume)
+            val vol = if (sameStructure) oldChapters[i].volume else ChapterSplitter.detectVolumeFromChapter(chTitle, body.text, p.volume)
             newChapList += NewChapData(chTitle, fn, body.text.length, vol)
         }
         onProgress(.85f)
@@ -1545,6 +1568,7 @@ class BookRepository(context: Context) {
             // 跨新章的选区按实际来源拆成多个片段，首段保留原批注ID。
             for (m in oldMarks) {
                 com.inkreader.parse.ParseCancellation.checkpoint()
+                if (sameStructure) continue
                 val markMappings = checkNotNull(mappings)
                 val base = oldChapterGlobalStarts.getOrElse(m.chapterIndex) { 0 }
                 val ranges = TextRemap.ranges(markMappings, base + m.startOffset, base + m.endOffset)

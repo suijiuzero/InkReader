@@ -21,9 +21,14 @@ class ChapterPlanCache {
             textEncoding = "", cleanWatermark = false, rememberCorrections = false,
             useSavedCorrections = false, sourceFingerprint = "", stripLeadingTitle = false,
             reconstructedFirstTitle = if (options.detectUnnumberedTitles) options.reconstructedFirstTitle else "",
-            ignoredHeadingLines = options.ignoredHeadingLines.toSet(), forcedHeadingLines = options.forcedHeadingLines.toSet()))
+            ignoredHeadingLines = options.ignoredHeadingLines.toSet(), forcedHeadingLines = options.forcedHeadingLines.toSet(),
+            reconstructedHeadingOrdinals = options.reconstructedHeadingOrdinals.toSet()))
         synchronized(entries) { entries[key]?.let { hits++; return it } }
-        val result = ChapterSplitter.plan(lines, characters, options)
+        val result = if (options.mode == com.inkreader.data.model.SplitMode.SMART && options.reconstructedHeadingOrdinals.isNotEmpty() &&
+            !options.reconstructedTrustedStructure) {
+            val automatic = plan(lines, characters, options.copy(reconstructedHeadingOrdinals = emptySet(), reconstructedTrustedStructure = false)) { key.digest }
+            ReconstructedHeadings.plan(lines, options.reconstructedHeadingOrdinals, options, automatic)
+        } else ChapterSplitter.plan(lines, characters, options)
         val points = result.headings.size + result.decisions.size + result.reviewLines.size +
             result.doubtLines.size + result.modelLines.size + result.omittedHeadingLines.size +
             result.gaps.sumOf { it.missing.size + 1 }
