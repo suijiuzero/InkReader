@@ -46,9 +46,9 @@ class FileStore(context: Context) {
             budget += bytes
             if (bytes > 16L * 1024 * 1024 || budget > 512L * 1024 * 1024) return@withMediaWrite
             val raw = runCatching { AtomicFile(file).openRead().bufferedReader().use { it.readText() } }.getOrNull() ?: return@withMediaWrite
-            val rich = com.inkreader.parse.RichChapter.decode(raw)
-            if (raw.isNotBlank() && rich == null) return@withMediaWrite
-            live += com.inkreader.parse.DocumentImages.references(rich)
+            val references = com.inkreader.parse.RichChapter.decodeImageReferences(raw)
+            if (raw.isNotBlank() && references == null) return@withMediaWrite
+            live += references.orEmpty()
         }
         imageRoot.listFiles()?.forEach { file ->
             val key = file.name.removeSuffix(".img").removeSuffix(".img.bak")

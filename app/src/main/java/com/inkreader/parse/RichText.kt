@@ -104,6 +104,30 @@ data class RichChapter(
 
         private val KINDS = RichKind.entries.toTypedArray()
 
+        /** Same header/IMAGE acceptance as decode(), without materializing unrelated styles. */
+        fun decodeImageReferences(raw: String): Set<String>? {
+            if (raw.isBlank()) return null
+            val lines = raw.lineSequence()
+            val head = lines.firstOrNull()?.split(' ') ?: return null
+            if (head.size != 2 || head[0] != HEADER || (head[1].toIntOrNull() ?: 0) <= 0) return null
+            val imageKind = RichKind.IMAGE.ordinal
+            val refs = HashSet<String>()
+            var hasBlocks = false
+            for (line in lines.drop(1)) {
+                if (!line.startsWith("K ")) continue
+                val f = line.split(' ', limit = 7)
+                if (f.size < 6) continue
+                val kind = f[1].toIntOrNull() ?: continue
+                if (kind !in KINDS.indices) continue
+                val start = f[3].toIntOrNull() ?: continue
+                val end = f[4].toIntOrNull() ?: continue
+                if (end <= start) continue
+                hasBlocks = true
+                if (kind == imageKind) DocumentImages.reference(f[5].replace('_', ' '))?.let { refs += it.key }
+            }
+            return refs.takeIf { hasBlocks }
+        }
+
         fun decode(raw: String): RichChapter? {
             if (raw.isBlank()) return null
             val lines = raw.lineSequence()

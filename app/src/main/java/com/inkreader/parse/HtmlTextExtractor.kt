@@ -35,7 +35,7 @@ object HtmlTextExtractor {
 
     private val VOID_TAGS = setOf("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr")
 
-    private val HEADING = Regex("^h([1-6])$")
+    private val CHARSET = Regex("(?i)charset\\s*=\\s*[\"']?([a-zA-Z0-9_\\-]+)")
 
     private val ATTR = Regex(
         "([a-zA-Z_:][-a-zA-Z0-9_:.]*)\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))"
@@ -169,7 +169,7 @@ object HtmlTextExtractor {
                     inPre = !closing
                 }
 
-                HEADING.matches(name) -> {
+                name.length == 2 && name[0] == 'h' && name[1] in '1'..'6' -> {
                     if (!closing) {
                         flush()
                         headingLevel = name[1].digitToInt() - 1
@@ -215,12 +215,17 @@ object HtmlTextExtractor {
      * 所以先按 Latin-1 扫一遍头部取出 charset 声明，能认出来就用它，否则回到通用嗅探。
      */
     fun decodeHtml(bytes: ByteArray): String {
-        val head = String(bytes.copyOf(minOf(bytes.size, 2048)), Charsets.ISO_8859_1)
-        val declared = Regex("(?i)charset\\s*=\\s*[\"']?([a-zA-Z0-9_\\-]+)").find(head)
+        ParseCancellation.checkpoint()
+        val head = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1)
+        val declared = CHARSET.find(head)
             ?.groupValues?.getOrNull(1)
         if (declared != null && !declared.equals("utf-8", true) && !declared.equals("utf8", true)) {
             val cs = runCatching { java.nio.charset.Charset.forName(declared) }.getOrNull()
-            if (cs != null) return runCatching { String(bytes, cs) }.getOrDefault(CharsetDetector.decode(bytes))
+            if (cs != null) {
+                val decoded = runCatching { String(bytes, cs) }.getOrElse { CharsetDetector.decode(bytes) }
+                ParseCancellation.checkpoint()
+                return decoded
+            }
         }
         return CharsetDetector.decode(bytes)
     }

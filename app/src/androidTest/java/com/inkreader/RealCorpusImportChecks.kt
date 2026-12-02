@@ -20,6 +20,8 @@ object RealCorpusImportChecks {
         fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
         suspend fun snapshot(id: Long): JSONObject {
             val hash = MessageDigest.getInstance("SHA-256")
+            val imageHash = MessageDigest.getInstance("SHA-256")
+            val images = HashSet<String>()
             var chars = 0L
             val chapters = repo.chapters(id)
             for (chapter in chapters) {
@@ -28,13 +30,33 @@ object RealCorpusImportChecks {
                     val bytes = value.toByteArray()
                     hash.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array()); hash.update(bytes)
                 }
+                val rich = repo.chapterRich(chapter, body.length)
+                for (block in rich?.blocks.orEmpty()) if (block.kind == com.inkreader.parse.RichKind.IMAGE) {
+                    val reference = com.inkreader.parse.DocumentImages.reference(block.marker) ?: continue
+                    images += reference.key
+                    imageHash.update("${chapter.indexInBook}:${block.start}:${block.end}:${reference.marker}\n".toByteArray())
+                }
+            }
+            for (key in images) {
+                val file = repo.files.imageFile(key)
+                check(file.isFile) { "Corpus image missing" }
+                val checksum = MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(32768)
+                    while (true) { val n = input.read(buffer); if (n < 0) break; checksum.update(buffer, 0, n) }
+                }
+                check(checksum.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == key) { "Corpus image changed" }
             }
             return JSONObject().put("chapters", chapters.size).put("characters", chars)
+                .put("images", images.size).put("imageDigest", imageHash.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
                 .put("digest", hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
         }
         try {
             val uris = (0 until inputs.length()).map { i ->
-                val item = inputs.getJSONObject(i); val file = File(source, "corpus-${item.getInt("id")}.txt")
+                val item = inputs.getJSONObject(i)
+                val extension = item.optString("extension", "txt").lowercase(java.util.Locale.ROOT)
+                require(extension in setOf("txt", "epub", "pdf"))
+                val file = File(source, "corpus-${item.getInt("id")}.$extension")
                 check(file.isFile && digest(file.readBytes()) == item.getString("sha256")) { "Corpus source mismatch: index=$i" }
                 Uri.fromFile(file)
             }
@@ -50,6 +72,7 @@ object RealCorpusImportChecks {
                     val value = snapshot(imported.bookIds[i]).put("id", inputs.getJSONObject(i).getInt("id"))
                     expected?.optJSONObject(value.getInt("id").toString())?.let { before ->
                         check(before.getString("digest") == value.getString("digest")) { "Batch corpus result changed: id=${value.getInt("id")}" }
+                        if (before.has("imageDigest")) check(before.getString("imageDigest") == value.getString("imageDigest") && before.getInt("images") == value.getInt("images")) { "Batch corpus images changed" }
                     }
                     results.put(value)
                 }
@@ -75,6 +98,7 @@ object RealCorpusImportChecks {
                 sampler?.let { value.put("samples", it.report()) }
                 expected?.optJSONObject(item.getInt("id").toString())?.let { before ->
                     check(before.getString("digest") == value.getString("digest")) { "Corpus output changed: id=${item.getInt("id")}" }
+                    if (before.has("imageDigest")) check(before.getString("imageDigest") == value.getString("imageDigest") && before.getInt("images") == value.getInt("images")) { "Corpus images changed" }
                 }
                 results.put(value); repo.deleteBook(imported.bookIds.single())
             }
