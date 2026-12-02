@@ -87,7 +87,9 @@ import com.inkreader.data.model.ImportOrder
 import com.inkreader.ui.component.ImportOrderControls
 import com.inkreader.ui.component.BookCover
 import com.inkreader.ui.component.CardShape
+import com.inkreader.ui.component.ChapterReadState
 import com.inkreader.ui.component.CoverCache
+import com.inkreader.ui.component.chapterReadStateOf
 import com.inkreader.ui.component.CoverCropDialog
 import com.inkreader.ui.component.CoverDesignDialog
 import com.inkreader.ui.component.InkButton
@@ -857,6 +859,16 @@ fun BookDetailScreen(
                                     isFirst = i == 0,
                                     isLast = i == chapters.lastIndex,
                                     isCurrent = i == b.lastChapterIndex,
+                                    state = chapterReadStateOf(i, b.lastChapterIndex),
+                                    // 百分比数据源：落盘的 lastCharOffset（阅读器保存进度时
+                                    // 写入的当前章内字数偏移）÷ 本章字数，与目录活会话
+                                    // chapterProgress() 同口径，不是估算
+                                    currentPercent = if (i == b.lastChapterIndex && c.charCount > 0) {
+                                        (b.lastCharOffset.toFloat() / c.charCount * 100)
+                                            .toInt().coerceIn(0, 100)
+                                    } else {
+                                        null
+                                    },
                                     busy = busy,
                                     onOpen = { onRead(i, 0) },
                                     onMove = { delta ->
@@ -956,6 +968,15 @@ fun BookDetailScreen(
                                     isFirst = dragIndex == 0,
                                     isLast = dragIndex == chapters.lastIndex,
                                     isCurrent = dragIndex == b.lastChapterIndex,
+                                    state = chapterReadStateOf(dragIndex, b.lastChapterIndex),
+                                    currentPercent = if (dragIndex == b.lastChapterIndex &&
+                                        chapters[dragIndex].charCount > 0
+                                    ) {
+                                        (b.lastCharOffset.toFloat() / chapters[dragIndex].charCount * 100)
+                                            .toInt().coerceIn(0, 100)
+                                    } else {
+                                        null
+                                    },
                                     busy = busy,
                                     onOpen = {},
                                     onMove = {},
@@ -1768,6 +1789,8 @@ private fun ChapterCard(
     isFirst: Boolean,
     isLast: Boolean,
     isCurrent: Boolean,
+    state: ChapterReadState,
+    currentPercent: Int?,
     busy: Boolean,
     onOpen: () -> Unit,
     onMove: (Int) -> Unit,
@@ -1818,7 +1841,12 @@ private fun ChapterCard(
                 fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
                 fontSize = 14.5.sp,
                 lineHeight = 20.sp,
-                color = if (isCurrent) p.accent else p.textPrimary,
+                // 阅读状态样式（与阅读器目录同一套规则）：已读完变淡、正在读高亮、未读原样
+                color = when (state) {
+                    ChapterReadState.CURRENT -> p.accent
+                    ChapterReadState.READ -> p.textSecondary
+                    ChapterReadState.UNREAD -> p.textPrimary
+                },
                 softWrap = true
             )
             Spacer(Modifier.height(2.dp))
@@ -1836,6 +1864,16 @@ private fun ChapterCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        // 正在读的章节在右侧显示本章已读百分比（与目录同一条文案），排在更多按钮左侧
+        if (state == ChapterReadState.CURRENT && currentPercent != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.sheets_toc_current_read_percent, currentPercent),
+                style = InkType.Caption.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                color = p.accent
+            )
+            Spacer(Modifier.width(2.dp))
         }
         Box {
             InkIconButton(

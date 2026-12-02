@@ -78,7 +78,9 @@ import com.inkreader.data.model.SearchHit
 import com.inkreader.parse.ChapterSplitter
 import com.inkreader.tts.SleepMode
 import com.inkreader.tts.TtsState
+import com.inkreader.ui.component.ChapterReadState
 import com.inkreader.ui.component.InkChip
+import com.inkreader.ui.component.chapterReadStateOf
 import com.inkreader.ui.component.InkFastScroller
 import com.inkreader.ui.component.InkIcon
 import com.inkreader.ui.component.InkIconButton
@@ -307,11 +309,7 @@ fun TocDrawer(
     // 当前阅读位置（session.chapterIndex）的关系推导；当前章百分比来自
     // session.chapterProgress()（按章内字数偏移算的真实章内进度）
     val currentChapterPercent = (session.chapterProgress() * 100).toInt().coerceIn(0, 100)
-    fun readStateOf(idx: Int): ChapterReadState = when {
-        idx < session.chapterIndex -> ChapterReadState.READ
-        idx == session.chapterIndex -> ChapterReadState.CURRENT
-        else -> ChapterReadState.UNREAD
-    }
+    fun readStateOf(idx: Int): ChapterReadState = chapterReadStateOf(idx, session.chapterIndex)
 
     val defaultVolLabel = stringResource(R.string.sheets_toc_default_volume)
 
@@ -654,9 +652,6 @@ fun TocDrawer(
         }
     }
 }
-
-/** 章节相对当前阅读位置的状态（目录行阅读状态样式）：已读完 / 正在读 / 未读 */
-private enum class ChapterReadState { READ, CURRENT, UNREAD }
 
 @Composable
 private fun TocChapterRow(
