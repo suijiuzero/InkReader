@@ -67,6 +67,9 @@ object ShelfHomeChecks {
                     val group = repo.createGroup("Group $size")
                     repeat(size) { n -> repo.moveBooksToGroup(listOf(repo.createManualBook("Cover $size-$n", "")), group) }
                 }
+                // Group members are represented by group cards on the home shelf.
+                // Keep a separate unread book visible when checking the zero label.
+                repo.createManualBook("Unread fixture", "")
                 val id = repo.createManualBook("Resume fixture", "")
                 repo.saveChapterText(repo.chapters(id).first(), "Shelf fixture body. ".repeat(100))
                 repo.updateProgress(id, 0, 42, .4f)
@@ -122,7 +125,7 @@ object ShelfHomeChecks {
             frame.recycle()
             check(difference > 16) { "Zero progress track is invisible" }
             val titleBounds = android.graphics.Rect().also(find(label(R.string.shelf_my_library))!!::getBoundsInScreen)
-            val countText = context.resources.getQuantityString(R.plurals.shelf_home_book_count, 11, 11)
+            val countText = context.resources.getQuantityString(R.plurals.shelf_home_book_count, 12, 12)
             val countBounds = android.graphics.Rect().also(find(countText)!!::getBoundsInScreen)
             check(kotlin.math.abs(titleBounds.centerY() - countBounds.centerY()) < 12) { "Book count uses a separate row" }
             runBlocking { container.repo.updateProgress(recent, 0, 100, .83f) }
@@ -138,7 +141,7 @@ object ShelfHomeChecks {
             click(label(R.string.shelf_add_actions)); click(label(R.string.shelf_new_book))
             await("New book dialog missing") { find(label(R.string.action_cancel)) != null }
             click(label(R.string.action_cancel))
-            click(label(R.string.shelf_add_actions)); click(label(R.string.shelf_import_docs)); check(picks == 1)
+            click(label(R.string.shelf_add_actions)); click(label(R.string.shelf_add_import_title)); check(picks == 1)
             render(ReaderTheme.PAPER, large = true); capture("large-font")
             // Show every group size together to inspect layout and theme colors.
             val members = runBlocking { container.repo.books(ShelfSort.TITLE) }

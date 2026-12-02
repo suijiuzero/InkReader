@@ -203,7 +203,7 @@ fun ShelfScreen(
     // 继续阅读卡的折叠状态：offset 为 0 时完全展开，滑到 -continueHeightPx 时完全收起。
     // 上滑先收卡（onPreScroll 先于列表消费），下滑回到顶部后列表吃不下的量再把卡展开（onPostScroll）。
     var continueHeightPx by remember { mutableStateOf(0f) }
-    var continueOffsetPx by remember { mutableStateOf(0f) }
+    var continueOffsetPx by rememberSaveable { mutableStateOf(0f) }
     val continueConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -223,8 +223,16 @@ fun ShelfScreen(
             }
         }
     }
-    // 换了一本「最近阅读」时把卡恢复展开，避免带着上一本的折叠量进来。
-    LaunchedEffect(recent?.id) { continueOffsetPx = 0f }
+    // Returning from a reader can add/change this card. Keep a scrolled shelf's
+    // viewport stable; only reveal the new card when the shelf is at its top.
+    LaunchedEffect(recent?.id, continueHeightPx) {
+        if (continueHeightPx <= 0f) return@LaunchedEffect
+        val scrolled = if (lib.view == ShelfView.GRID)
+            gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
+        else listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+        continueOffsetPx = if (recent != null && scrolled) -continueHeightPx
+            else continueOffsetPx.coerceIn(-continueHeightPx, 0f)
+    }
 
     var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var pendingFileOrder by remember { mutableStateOf(ImportOrder.AUTO) }
@@ -480,7 +488,7 @@ fun ShelfScreen(
                         val placeable = measurable.measure(
                             constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
                         )
-                        val offset = continueOffsetPx.roundToInt()
+                        val offset = continueOffsetPx.roundToInt().coerceIn(-placeable.height, 0)
                         val visible = (placeable.height + offset).coerceIn(0, placeable.height)
                         layout(placeable.width, visible) { placeable.place(0, offset) }
                     }

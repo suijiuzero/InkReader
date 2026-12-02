@@ -8,13 +8,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class ImportWriteQueueTest {
-    @Test fun writesEveryChapterWithAtMostTwoConcurrentWriters() {
+    @Test fun writesEveryChapterWithAtMostFourConcurrentWriters() {
         val active = AtomicInteger(); val peak = AtomicInteger(); val written = java.util.concurrent.ConcurrentHashMap<String, String>()
         ImportWriteQueue({ name, body ->
             val n = active.incrementAndGet(); peak.accumulateAndGet(n, ::maxOf)
             try { Thread.sleep(2); written[name] = body } finally { active.decrementAndGet() }
         }, {}).use { queue -> repeat(60) { queue.submit("$it", "body:$it") }; queue.finish() }
-        assertEquals(60, written.size); assertTrue(peak.get() in 1..2); assertEquals(0, active.get())
+        assertEquals(60, written.size); assertTrue(peak.get() in 1..4); assertEquals(0, active.get())
         repeat(60) { assertEquals("body:$it", written["$it"]) }
     }
     @Test fun failurePropagatesAndAllRemainingWritersFinishBeforeClose() {

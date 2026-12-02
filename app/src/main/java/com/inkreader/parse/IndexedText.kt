@@ -17,6 +17,12 @@ class IndexedText private constructor(
     fun read(start: Int, end: Int): String {
         require(start in 0..end && end <= length)
         val result = CharArray(end - start)
+        readInto(start, end, result, 0)
+        return String(result)
+    }
+    fun readInto(start: Int, end: Int, target: CharArray, targetOffset: Int = 0) {
+        require(start in 0..end && end <= length)
+        require(targetOffset >= 0 && targetOffset <= target.size - (end - start))
         var position = start
         while (position < end) {
             val page = position / 8192
@@ -28,10 +34,9 @@ class IndexedText private constructor(
             }
             val offset = position % 8192
             val count = minOf(end - position, chars.size - offset)
-            chars.copyInto(result, position - start, offset, offset + count)
+            chars.copyInto(target, targetOffset + position - start, offset, offset + count)
             position += count
         }
-        return String(result)
     }
     val lines: List<String> = object : AbstractList<String>(), SizedLines {
         override val size get() = starts.size
@@ -71,7 +76,7 @@ class IndexedText private constructor(
                 if (count == 0) return 0
                 ParseCancellation.checkpoint()
                 val n = minOf(count, end - position); if (n <= 0) return -1
-                this@IndexedText.read(position, position + n).toCharArray(buffer, offset, 0, n); position += n; return n
+                this@IndexedText.readInto(position, position + n, buffer, offset); position += n; return n
             }
             override fun close() = Unit
         }

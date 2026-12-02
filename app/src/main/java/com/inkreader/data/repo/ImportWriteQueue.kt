@@ -6,13 +6,13 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
-/** Two durable writes at a time; callers retain DB ordering and own rollback file names. */
+/** Bounded durable writes; callers retain DB ordering and own rollback file names. */
 internal class ImportWriteQueue(private val write: (String, String) -> Unit, private val checkpoint: () -> Unit) : Closeable {
-    private val workers = lazy { Executors.newFixedThreadPool(2) }
+    private val workers = lazy { Executors.newFixedThreadPool(4) }
     private val pending = ArrayDeque<Future<*>>()
     fun submit(name: String, body: String) {
         checkpoint()
-        if (pending.size >= 3) awaitFirst()
+        if (pending.size >= 5) awaitFirst()
         pending.addLast(workers.value.submit { checkpoint(); write(name, body); checkpoint() })
     }
     private fun awaitFirst() {

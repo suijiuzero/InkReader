@@ -72,15 +72,25 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
             if (section.chunked && clean == raw.trim()) return java.io.StringReader(raw)
             return java.io.StringReader(clean)
         }
-        val kept = ArrayList<Piece>(); var cursor = 0
-        for (i in text.starts.indices) {
-            val length = text.ends[i] - text.starts[i]
-            if (length in 1..90 && ChapterSplitter.cleanBodyWatermarks(text.lines[i]).isEmpty()) {
-                if (text.starts[i] > cursor) kept += Piece(cursor, text.starts[i])
-                cursor = text.ends[i]
+        // Keep the section's own ranges and literal separators. Rebuilding ranges
+        // from the entire index duplicates other chapters when boundaries are preserved.
+        val kept = ArrayList<Piece>()
+        for (piece in section.pieces) {
+            if (piece.literal != null) { kept += piece; continue }
+            var cursor = piece.start
+            var low = 0; var high = watermarkCuts.size
+            while (low < high) {
+                val mid = (low + high) ushr 1
+                if (watermarkCuts[mid].second <= cursor) low = mid + 1 else high = mid
             }
+            for (i in low until watermarkCuts.size) {
+                val (start, end) = watermarkCuts[i]
+                if (start >= piece.end) break
+                if (start > cursor) kept += Piece(cursor, start)
+                cursor = maxOf(cursor, end).coerceAtMost(piece.end)
+            }
+            if (cursor < piece.end) kept += Piece(cursor, piece.end)
         }
-        if (cursor < text.length) kept += Piece(cursor, text.length)
         return object : Reader() {
             val source = rawReader(section.copy(pieces = kept)).buffered()
             var started = false; var pending = 0; var held = -1
@@ -102,6 +112,14 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
             override fun close() = source.close()
         }
     }
+    private val watermarkCuts by lazy {
+        text.starts.indices.mapNotNull { i ->
+            ParseCancellation.checkpoint()
+            val length = text.ends[i] - text.starts[i]
+            if (length in 1..90 && ChapterSplitter.cleanBodyWatermarks(text.lines[i]).isEmpty())
+                text.starts[i] to minOf(text.ends[i] + 1, text.length) else null
+        }
+    }
     private fun rawReader(section: Section): Reader = object : Reader() {
         var pieceIndex = 0; var offset = 0
         override fun read(buffer: CharArray, start: Int, count: Int): Int {
@@ -110,8 +128,9 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
                 val piece = section.pieces[pieceIndex]
                 if (offset == piece.length) { pieceIndex++; offset = 0; continue }
                 val n = minOf(count, piece.length - offset)
-                val value = piece.literal?.substring(offset, offset + n) ?: text.read(piece.start + offset, piece.start + offset + n)
-                value.toCharArray(buffer, start, 0, n); offset += n
+                if (piece.literal != null) piece.literal.toCharArray(buffer, start, offset, offset + n)
+                else text.readInto(piece.start + offset, piece.start + offset + n, buffer, start)
+                offset += n
                 return n
             }
             return -1
@@ -144,7 +163,7 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
             override fun read(buffer: CharArray, offset: Int, count: Int): Int {
                 if (count == 0) return 0
                 val n = minOf(count, index.length - position); if (n <= 0) return -1
-                index.read(position, position + n).toCharArray(buffer, offset, 0, n); position += n; return n
+                index.readInto(position, position + n, buffer, offset); position += n; return n
             }
             override fun close() { index.close(); file.delete() }
         }

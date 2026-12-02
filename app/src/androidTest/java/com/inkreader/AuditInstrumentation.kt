@@ -71,6 +71,16 @@ class AuditInstrumentation : Instrumentation() {
                 SQLiteDatabase.openDatabase(getDatabasePath(name).path, factory, SQLiteDatabase.CREATE_IF_NECESSARY, errorHandler)
         }
         try {
+            if (auditArguments?.getString("cacheLifecycle") == "true") {
+                val report = runBlocking { CacheLifecycleChecks.run(isolated, auditArguments?.getString("verifyCache") == "true") }
+                results.putString("stream", report.toString(2)); finish(-1, results); return
+            }
+            if (auditArguments?.getString("realCorpus") == "true") {
+                val source = File(targetContext.cacheDir, "real-corpus")
+                val expected = File(source, "expected.json").takeIf { it.isFile }?.let { org.json.JSONObject(it.readText()) }
+                val report = runBlocking { RealCorpusImportChecks.run(isolated, source, expected, auditArguments?.getString("corpusBatch") == "true") }
+                results.putString("stream", report.toString(2)); finish(-1, results); return
+            }
             if (auditArguments?.getString("importWriteRollback") == "true") {
                 val report = runBlocking { ImportWriteRollbackChecks.run(isolated) }
                 results.putString("stream", report.toString(2)); finish(-1, results); return

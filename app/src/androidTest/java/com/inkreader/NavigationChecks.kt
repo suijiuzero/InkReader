@@ -86,7 +86,11 @@ object NavigationChecks {
         fun back() { runner.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }; Thread.sleep(850) }
         fun scroll(times: Int = 1) {
             repeat(times) {
-                val target = visible().firstOrNull { it.isScrollable } ?: error("No scrollable page")
+                // The shelf also has horizontal filter chips. Scroll the vertical
+                // page rather than whichever scrollable node appears first.
+                val target = visible().firstOrNull { it.isScrollable && it.actionList.any { action ->
+                    action.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+                } } ?: error("No vertically scrollable page")
                 check(target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) { "Page did not scroll" }
                 settle()
             }
