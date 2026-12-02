@@ -383,23 +383,19 @@ fun TocDrawer(
         }
     }
 
-    // 快速滚动钮的「行 → 标签」映射：与下方章节 LazyColumn 的实际行序严格一致
-    // （分卷模式含卷头行，折叠的卷只占卷头一行；平铺模式即章节序）
-    val tocRowLabels: List<Pair<String, String?>> = if (volumeBuckets.isEmpty()) {
-        session.chapters.mapIndexed { i, c ->
-            stringResource(R.string.label_chapter_n, i + 1) to c.title
-        }
+    // 快速滚动钮的行数口径：与下方章节 LazyColumn 的实际行序严格一致
+    // （分卷模式含卷头行，折叠的卷只占卷头一行；平铺模式即章节数）
+    val tocRowCount: Int = if (volumeBuckets.isEmpty()) {
+        session.chapters.size
     } else {
-        val rows = ArrayList<Pair<String, String?>>()
+        var count = 0
         for (bucket in volumeBuckets) {
-            rows += bucket.volumeTitle to null
+            count += 1
             if (collapsedVolumes[bucket.volumeTitle] != true) {
-                for ((chapIdx, c) in bucket.items) {
-                    rows += stringResource(R.string.label_chapter_n, chapIdx + 1) to c.title
-                }
+                count += bucket.items.size
             }
         }
-        rows
+        count
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -595,9 +591,7 @@ fun TocDrawer(
                         if (session.chapters.size > 30) {
                             InkFastScroller(
                                 listState = chapterListState,
-                                itemCount = tocRowLabels.size,
-                                labelForIndex = { tocRowLabels[it].first },
-                                subLabelForIndex = { tocRowLabels[it].second },
+                                itemCount = tocRowCount,
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
                                     .fillMaxHeight()

@@ -4,7 +4,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,12 +12,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -33,20 +29,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.inkreader.ui.theme.LocalInkPalette
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -57,7 +47,6 @@ private val CapsuleHeight = 54.dp
 private val CapsuleHitWidth = 32.dp
 private val TriangleSize = 7.dp
 private val CapsuleShape = RoundedCornerShape(percent = 50)
-private val BubbleShape = RoundedCornerShape(10.dp)
 
 /** 滚动停止 / 拖动结束 / 挂载闪现后，胶囊继续停留可见的时长。 */
 private const val HoldMillis = 1000L
@@ -68,8 +57,7 @@ private const val HoldMillis = 1000L
  * 行为：
  * - 位置跟随列表滚动（按首个可见行在总行数中的比例定位），隐藏期间照常同步，
  *   显形时直接出现在正确的进度位置；
- * - 按住胶囊上下拖动按比例 scrollToItem 跳行，拖动时左侧浮气泡显示目标行标签
- *   （主标签如「第 512 章」，可选副标签如章节名），松手气泡消失；
+ * - 按住胶囊上下拖动按比例 scrollToItem 跳行；
  * - 列表不可滚动时不渲染（调用方一般再按条目数门槛决定是否挂载）。
  *
  * 显隐：平时淡出隐藏，任一条件成立才显形——正在拖动胶囊、列表正在滚动
@@ -79,28 +67,23 @@ private const val HoldMillis = 1000L
  *
  * 视觉胶囊 16×54dp 居中（细长条观感），命中区外扩为 32×54dp 的透明区
  * （好按但不显大），轨道容器本身不拦截触摸，列表行其余区域的点击/手势不受影响。
- * 配色全部取 LocalInkPalette：胶囊用 surfaceHigh 浮层 +
- * divider 描边，静止半透明不抢眼；拖动时描边与三角渐变到 accent，气泡用
- * textPrimary 反色底 + surface 文字（五套主题、深浅色下都成立）。
+ * 配色全部取 LocalInkPalette 的 accent：无描边无阴影，胶囊底是 accent 的
+ * 淡染（alpha 0.14），双三角用 accent 75%；拖动时底色升到 0.22、三角升到
+ * accent 本色，反馈同色系不跳脱（五套主题各自随 accent 染色）。
  *
- * @param itemCount 列表总行数，必须与 LazyColumn 的实际行序一致（含标题/卷头等非条目行），
- * [labelForIndex] / [subLabelForIndex] 都按这个行下标取标签。
+ * @param itemCount 列表总行数，必须与 LazyColumn 的实际行序一致（含标题/卷头等非条目行）。
  */
 @Composable
 fun InkFastScroller(
     listState: LazyListState,
     itemCount: Int,
-    labelForIndex: (Int) -> String,
-    modifier: Modifier = Modifier,
-    subLabelForIndex: ((Int) -> String?)? = null
+    modifier: Modifier = Modifier
 ) {
     val p = LocalInkPalette.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
     var trackHeightPx by remember { mutableIntStateOf(0) }
-    var bubbleWidthPx by remember { mutableIntStateOf(0) }
-    var bubbleHeightPx by remember { mutableIntStateOf(0) }
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var dragTarget by remember { mutableIntStateOf(0) }
@@ -131,7 +114,8 @@ fun InkFastScroller(
     }
     val scrollFractionState = rememberUpdatedState(scrollFraction)
 
-    // 拖动态的视觉进度：0 = 静止（半透明、faint 三角），1 = 拖动（不透明、accent 反馈）
+    // 拖动态的视觉进度：0 = 静止（accent 淡染底 0.14、三角 75%），
+    // 1 = 拖动（底色升到 0.22、三角升到 accent 本色）
     val activeAnim by animateFloatAsState(
         targetValue = if (dragging) 1f else 0f,
         label = "inkFastScrollerActive"
@@ -172,10 +156,8 @@ fun InkFastScroller(
     val fraction = if (dragging) dragFraction else scrollFraction
     val capsuleTopPx = fraction * travelPx
 
-    val capsuleBg = p.surfaceHigh.copy(alpha = 0.80f + 0.20f * activeAnim)
-    val capsuleBorder = lerp(p.divider, p.accent.copy(alpha = 0.55f), activeAnim)
-    val triangleColor = lerp(p.textFaint, p.accent, activeAnim)
-    val capsuleElevation = (2f + 3f * activeAnim).dp
+    val capsuleBg = p.accent.copy(alpha = 0.14f + 0.08f * activeAnim)
+    val triangleColor = p.accent.copy(alpha = 0.75f + 0.25f * activeAnim)
 
     // 拖动手势只在显形时才组装进命中区：隐藏状态下链上根本没有 pointerInput，
     // 右缘触摸全部透传给列表，不存在隐形按钮吃触摸的问题
@@ -219,53 +201,6 @@ fun InkFastScroller(
     }
 
     Box(modifier.onSizeChanged { trackHeightPx = it.height }) {
-        if (dragging) {
-            val primary = labelForIndex(dragTarget)
-            val secondary = subLabelForIndex?.invoke(dragTarget)
-                ?.takeIf { it.isNotBlank() && it != primary }
-            val gapPx = with(density) { 10.dp.toPx() }.roundToInt()
-            val bubbleTopPx = (capsuleTopPx + capsuleHeightPx / 2f - bubbleHeightPx / 2f)
-                .coerceIn(0f, (trackHeightPx - bubbleHeightPx).coerceAtLeast(0).toFloat())
-                .roundToInt()
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .offset { IntOffset(-(bubbleWidthPx + gapPx), bubbleTopPx) }
-                    .onSizeChanged {
-                        bubbleWidthPx = it.width
-                        bubbleHeightPx = it.height
-                    }
-                    .widthIn(max = 190.dp)
-                    .shadow(4.dp, BubbleShape)
-                    .clip(BubbleShape)
-                    .background(p.textPrimary)
-                    .padding(horizontal = 12.dp, vertical = 7.dp)
-            ) {
-                Column {
-                    Text(
-                        text = primary,
-                        fontFamily = FontFamily.SansSerif,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.5.sp,
-                        color = p.surface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (secondary != null) {
-                        Spacer(Modifier.height(1.dp))
-                        Text(
-                            text = secondary,
-                            fontFamily = FontFamily.SansSerif,
-                            fontSize = 11.sp,
-                            color = p.surface.copy(alpha = 0.62f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-
         // 命中区（32×54dp 透明）承接拖动，视觉胶囊（16×54dp）居中显示；
         // 整体 alpha 由显隐状态机驱动（隐藏 = 0 且不挂手势，见 dragModifier）
         Box(
@@ -280,10 +215,8 @@ fun InkFastScroller(
             Box(
                 Modifier
                     .size(CapsuleWidth, CapsuleHeight)
-                    .shadow(capsuleElevation, CapsuleShape)
                     .clip(CapsuleShape)
                     .background(capsuleBg)
-                    .border(1.dp, capsuleBorder, CapsuleShape)
             ) {
                 Column(
                     Modifier.fillMaxSize(),

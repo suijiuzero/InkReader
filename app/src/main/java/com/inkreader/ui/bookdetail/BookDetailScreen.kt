@@ -614,29 +614,6 @@ fun BookDetailScreen(
                             chapterRows(chapters, collapsedVolumes)
                         }
                         val volumeOrder = remember(chapters) { chapterVolumeOrder(chapters) }
-                        // 快速滚动钮的「行 → 标签」映射：与下方 LazyColumn 的实际行序严格一致
-                        // （首行书籍卡、次行章节计数标题，其后是卷头/章节混排行）
-                        val chapterRowLabels: List<Pair<String, String?>> =
-                            remember(b.title, chapters, volumeRows) {
-                                val rows = ArrayList<Pair<String, String?>>(volumeRows.size + 2)
-                                rows += b.title to null
-                                rows += ctx.getString(
-                                    R.string.detail_chapters_count, chapters.size
-                                ) to null
-                                for (row in volumeRows) {
-                                    when (row) {
-                                        is ChapterRow.Volume -> rows += row.name to
-                                            ctx.resources.getQuantityString(
-                                                R.plurals.plural_chapters, row.count, row.count
-                                            )
-
-                                        is ChapterRow.Item -> rows += ctx.getString(
-                                            R.string.label_chapter_n, row.index + 1
-                                        ) to row.chapter.title
-                                    }
-                                }
-                                rows
-                            }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
@@ -918,13 +895,11 @@ fun BookDetailScreen(
                         }
 
                         // 右缘快速滚动钮（与阅读器目录共用同一组件）：章节多时才挂，
-                        // 位置/拖动按 LazyColumn 的总行序映射，气泡显示目标行标签
+                        // 行数口径 = 首行书籍卡 + 次行章节计数标题 + 卷头/章节混排行
                         if (chapters.size > 30) {
                             InkFastScroller(
                                 listState = listState,
-                                itemCount = chapterRowLabels.size,
-                                labelForIndex = { chapterRowLabels[it].first },
-                                subLabelForIndex = { chapterRowLabels[it].second },
+                                itemCount = volumeRows.size + 2,
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
                                     .fillMaxHeight()
