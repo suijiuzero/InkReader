@@ -71,6 +71,9 @@ class AuditInstrumentation : Instrumentation() {
                 SQLiteDatabase.openDatabase(getDatabasePath(name).path, factory, SQLiteDatabase.CREATE_IF_NECESSARY, errorHandler)
         }
         try {
+            if (auditArguments?.getString("shelfFastScroll") == "true") {
+                results.putString("stream", ShelfFastScrollChecks.run(this, isolated)); finish(-1, results); return
+            }
             if (auditArguments?.getString("seriesFormats") == "true") {
                 val report = runBlocking { SeriesFormatChecks.run(isolated, File(targetContext.cacheDir, "format-inputs")) }
                 results.putString("stream", report.toString(2)); finish(-1, results); return

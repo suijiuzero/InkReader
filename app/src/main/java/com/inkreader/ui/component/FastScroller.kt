@@ -5,6 +5,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,8 +39,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.inkreader.R
 import com.inkreader.ui.theme.LocalInkPalette
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -72,26 +83,15 @@ private const val HoldMillis = 1000L
  * accent 本色，反馈同色系不跳脱（五套主题各自随 accent 染色）。
  *
  * @param itemCount 列表总行数，必须与 LazyColumn 的实际行序一致（含标题/卷头等非条目行）。
+ * @param onlyWhileScrolling 首页使用：不闪现、不停留，仅滚动或操作把手时显示。
  */
 @Composable
 fun InkFastScroller(
     listState: LazyListState,
     itemCount: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onlyWhileScrolling: Boolean = false
 ) {
-    val p = LocalInkPalette.current
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-
-    var trackHeightPx by remember { mutableIntStateOf(0) }
-    var dragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
-    var dragTarget by remember { mutableIntStateOf(0) }
-
-    val capsuleHeightPx = with(density) { CapsuleHeight.toPx() }
-    val travelPx = (trackHeightPx - capsuleHeightPx).coerceAtLeast(0f)
-    val travelState = rememberUpdatedState(travelPx)
-
     // 列表自然滚动时的位置分数：首个可见行下标 + 行内滚动进度，归一化到 [0, 1]
     val scrollFraction by remember(listState, itemCount) {
         derivedStateOf {
@@ -123,7 +123,76 @@ fun InkFastScroller(
             }
         }
     }
+    FastScroller(itemCount, scrollFraction, listState.isScrollInProgress,
+        listState.canScrollForward || listState.canScrollBackward, modifier, onlyWhileScrolling) {
+        listState.scrollToItem(it)
+    }
+}
+
+/** Adaptive shelf grids count every visible column when estimating the viewport's position. */
+@Composable
+fun InkFastScroller(
+    gridState: LazyGridState,
+    itemCount: Int,
+    modifier: Modifier = Modifier,
+    onlyWhileScrolling: Boolean = false
+) {
+    val scrollFraction by remember(gridState, itemCount) {
+        derivedStateOf {
+            when {
+                itemCount <= 1 || !gridState.canScrollBackward -> 0f
+                !gridState.canScrollForward -> 1f
+                else -> {
+                    val info = gridState.layoutInfo
+                    val first = info.visibleItemsInfo.firstOrNull()
+                    val last = info.visibleItemsInfo.lastOrNull()
+                    if (first == null || last == null) 0f else {
+                        val columns = (info.visibleItemsInfo.maxOfOrNull { it.column } ?: 0).plus(1).coerceAtLeast(1)
+                        val firstRow = (first.index - first.column.coerceAtLeast(0)).coerceAtLeast(0)
+                        val lastRow = (last.index - last.column.coerceAtLeast(0)).coerceAtLeast(firstRow)
+                        val within = if (first.size.height > 0)
+                            (-first.offset.y.toFloat() / first.size.height).coerceIn(0f, 1f) else 0f
+                        val visibleLast = if (last.size.height > 0)
+                            ((info.viewportEndOffset - last.offset.y).toFloat() / last.size.height).coerceIn(0f, 1f) else 0f
+                        val before = firstRow + within * columns
+                        val lastRowSize = minOf(columns, itemCount - lastRow)
+                        val after = (itemCount - lastRow - lastRowSize + (1 - visibleLast) * lastRowSize).coerceAtLeast(0f)
+                        (before / (before + after).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    }
+                }
+            }
+        }
+    }
+    FastScroller(itemCount, scrollFraction, gridState.isScrollInProgress,
+        gridState.canScrollForward || gridState.canScrollBackward, modifier, onlyWhileScrolling) {
+        gridState.scrollToItem(it)
+    }
+}
+
+@Composable
+private fun FastScroller(
+    itemCount: Int,
+    scrollFraction: Float,
+    scrolling: Boolean,
+    scrollable: Boolean,
+    modifier: Modifier,
+    onlyWhileScrolling: Boolean,
+    onScrollTo: suspend (Int) -> Unit
+) {
+    val p = LocalInkPalette.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val scrollLabel = stringResource(R.string.action_fast_scroll)
+    var trackHeightPx by remember { mutableIntStateOf(0) }
+    var dragging by remember { mutableStateOf(false) }
+    var holding by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var dragTarget by remember { mutableIntStateOf(0) }
+    val capsuleHeightPx = with(density) { CapsuleHeight.toPx() }
+    val travelPx = (trackHeightPx - capsuleHeightPx).coerceAtLeast(0f)
+    val travelState = rememberUpdatedState(travelPx)
     val scrollFractionState = rememberUpdatedState(scrollFraction)
+    val scrollToState = rememberUpdatedState(onScrollTo)
 
     // 拖动态的视觉进度：0 = 静止（accent 淡染底 0.14、三角 75%），
     // 1 = 拖动（底色升到 0.22、三角升到 accent 本色）
@@ -133,35 +202,33 @@ fun InkFastScroller(
     )
 
     // ---- 显隐状态机：平时隐藏，拖动 / 列表滚动 / 停留期内才显形 ----
-    val scrolling = listState.isScrollInProgress
     // 停留期计时：每次 poke 自增代数并重启 LaunchedEffect，HoldMillis 后自动收起，
     // 效果随组合取消，不留常驻定时器
     var holdVisible by remember { mutableStateOf(false) }
     var holdGeneration by remember { mutableIntStateOf(0) }
     val pokeHold = { holdGeneration++ }
-    LaunchedEffect(holdGeneration) {
-        if (holdGeneration > 0) {
+    LaunchedEffect(holdGeneration, onlyWhileScrolling) {
+        if (!onlyWhileScrolling && holdGeneration > 0) {
             holdVisible = true
             delay(HoldMillis)
             holdVisible = false
         }
     }
     // 挂载初期闪现一下提示钮的位置（列表不可滚动时下方直接 return，看不到）
-    LaunchedEffect(Unit) { pokeHold() }
+    LaunchedEffect(onlyWhileScrolling) { if (!onlyWhileScrolling) pokeHold() }
     // 列表滚动 true→false（手指停手 / 惯性结束）时进入停留期
     var wasScrolling by remember { mutableStateOf(false) }
     LaunchedEffect(scrolling) {
-        if (wasScrolling && !scrolling) pokeHold()
+        if (!onlyWhileScrolling && wasScrolling && !scrolling) pokeHold()
         wasScrolling = scrolling
     }
-    val chromeVisible = dragging || scrolling || holdVisible
+    val chromeVisible = holding || dragging || scrolling || (!onlyWhileScrolling && holdVisible)
     val visibilityAnim by animateFloatAsState(
         targetValue = if (chromeVisible) 1f else 0f,
-        animationSpec = tween(durationMillis = 250),
+        animationSpec = tween(durationMillis = if (onlyWhileScrolling) 100 else 250),
         label = "inkFastScrollerVisibility"
     )
 
-    val scrollable = listState.canScrollForward || listState.canScrollBackward
     if (itemCount <= 1 || !scrollable) return
 
     val fraction = if (dragging) dragFraction else scrollFraction
@@ -174,6 +241,12 @@ fun InkFastScroller(
     // 右缘触摸全部透传给列表，不存在隐形按钮吃触摸的问题
     val dragModifier = if (chromeVisible) {
         Modifier.pointerInput(itemCount) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                holding = true
+                try { waitForUpOrCancellation() } finally { holding = false }
+            }
+        }.pointerInput(itemCount) {
             detectDragGestures(
                 onDragStart = {
                     dragging = true
@@ -201,7 +274,7 @@ fun InkFastScroller(
                             .coerceIn(0, itemCount - 1)
                         if (target != dragTarget) {
                             dragTarget = target
-                            scope.launch { listState.scrollToItem(target) }
+                            scope.launch { scrollToState.value(target) }
                         }
                     }
                 }
@@ -220,6 +293,14 @@ fun InkFastScroller(
                 .offset { IntOffset(0, capsuleTopPx.roundToInt()) }
                 .size(CapsuleHitWidth, CapsuleHeight)
                 .graphicsLayer { alpha = visibilityAnim }
+                .then(if (chromeVisible) Modifier.semantics {
+                    contentDescription = scrollLabel
+                    progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                    setProgress { value ->
+                        scope.launch { scrollToState.value((value.coerceIn(0f, 1f) * (itemCount - 1)).roundToInt()) }
+                        true
+                    }
+                } else Modifier)
                 .then(dragModifier),
             contentAlignment = Alignment.Center
         ) {

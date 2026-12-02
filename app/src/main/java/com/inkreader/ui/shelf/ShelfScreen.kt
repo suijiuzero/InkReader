@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
@@ -111,6 +112,7 @@ import com.inkreader.ui.component.InkProgress
 import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.component.InkTopBar
+import com.inkreader.ui.component.InkFastScroller
 import com.inkreader.ui.component.SectionLabel
 import com.inkreader.ui.component.SingleLineAutoFitText
 import com.inkreader.ui.component.dangerColor
@@ -226,6 +228,11 @@ fun ShelfScreen(
     // Returning from a reader can add/change this card. Keep a scrolled shelf's
     // viewport stable; only reveal the new card when the shelf is at its top.
     LaunchedEffect(recent?.id, continueHeightPx) {
+        if (recent == null) {
+            continueHeightPx = 0f
+            continueOffsetPx = 0f
+            return@LaunchedEffect
+        }
         if (continueHeightPx <= 0f) return@LaunchedEffect
         val scrolled = if (lib.view == ShelfView.GRID)
             gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
@@ -594,6 +601,17 @@ fun ShelfScreen(
                     onDetail = { if (it != lib.resplitBookId) onOpenDetail(it) else lib.showResplitProgress() },
                     onOpenGroup = onOpenGroup
                 )
+            }
+
+            // The track starts beneath the pinned filter row, never over the resume card.
+            val shelfPinned = recent == null || continueHeightPx > 0f &&
+                continueOffsetPx.roundToInt() <= -continueHeightPx.roundToInt()
+            if (hasContent && shelfPinned && entries.size > 1 && !showAddSheet) {
+                val track = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 2.dp,
+                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 96.dp)
+                if (lib.view == ShelfView.GRID)
+                    InkFastScroller(gridState, entries.size, track, onlyWhileScrolling = true)
+                else InkFastScroller(listState, entries.size, track, onlyWhileScrolling = true)
             }
 
             if (selected.isEmpty()) {
