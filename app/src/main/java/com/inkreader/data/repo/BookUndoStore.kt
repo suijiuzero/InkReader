@@ -23,7 +23,9 @@ class BookUndoStore(context: Context, private val archive: LibraryArchive) {
         val atomic = AtomicFile(pending); val output = atomic.startWrite()
         try {
             // 关闭ZIP只释放包装层，AtomicFile统一完成或回滚。
-            archive.write(object : java.io.FilterOutputStream(output) { override fun close() = flush() }, bookId)
+            // Undo is a local working snapshot. Faster lossless compression avoids
+            // blocking every structural edit on maximum archive size reduction.
+            archive.write(object : java.io.FilterOutputStream(output) { override fun close() = flush() }, bookId, fastCompression = true)
             atomic.finishWrite(output)
         } catch (t: Throwable) { atomic.failWrite(output); throw t }
         return Pending(bookId, pending)

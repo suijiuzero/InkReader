@@ -12,7 +12,7 @@ import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 
 /** A source is always hashed again; stale provider timestamps cannot reuse the wrong chapter plan. */
-class IndexedTxtStore(root: File) {
+class IndexedTxtStore(root: File, private val planCache: ChapterPlanCache? = null) {
     // Each live repository owns a session. A later process/session removes abandoned files,
     // while concurrent repositories never delete each other's open indexes.
     private val directory: File = synchronized(liveSessions) {
@@ -41,7 +41,7 @@ class IndexedTxtStore(root: File) {
                 it.options.textEncoding == options.textEncoding } ?: return null
             val same = planning(entry.options) == planning(options)
             return PreparedTxt(entry.index.reopen(), entry.encoding, fingerprint, options,
-                if (same) entry.sections else null, if (same) entry.plan else null).use { document ->
+                if (same) entry.sections else null, if (same) entry.plan else null, planCache).use { document ->
                 val result = block(document)
                 cached = entry.copy(options = options, sections = document.sections, plan = document.plan)
                 result
@@ -85,7 +85,7 @@ class IndexedTxtStore(root: File) {
                     cacheHits++
                     val same = planning(entry.options) == planning(options)
                     return PreparedTxt(entry.index.reopen(), entry.encoding, fingerprint, options,
-                        if (same) entry.sections else null, if (same) entry.plan else null).use { document ->
+                        if (same) entry.sections else null, if (same) entry.plan else null, planCache).use { document ->
                         val result = block(document)
                         cached = entry.copy(key = key, options = options, sections = document.sections, plan = document.plan)
                         result
@@ -107,7 +107,7 @@ class IndexedTxtStore(root: File) {
                     input.reader(encoding.charset).use { IndexedText.build(it, normalized!!) }
                 }
                 if (index.length == 0) { index.close(); throw ParseException(ParseErrorCode.NO_CONTENT) }
-                val document = PreparedTxt(index, encoding, fingerprint, options)
+                val document = PreparedTxt(index, encoding, fingerprint, options, planCache = planCache)
                 val keep = normalized!!.length() <= 128L * 1024 * 1024
                 try {
                     val result = block(document)

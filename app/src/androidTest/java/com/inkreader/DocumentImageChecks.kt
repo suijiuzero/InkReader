@@ -72,6 +72,8 @@ object DocumentImageChecks {
         bitmap.recycle()
         val ids = ArrayList<Long>()
         for ((file, tag) in listOf(docx to "DOCX", epub to "EPUB", html to "HTML", pdfText to "PDF", scan to "SCAN", rotated to "ROTATED")) {
+            check(repo.previewImport(listOf(Uri.fromFile(file)), ImportMode.SEPARATE,
+                SplitOptions(cleanWatermark = false)).estimatedChapters == 1)
             val result = repo.importResumable(listOf(Uri.fromFile(file)), ImportMode.SEPARATE, null,
                 SplitOptions(cleanWatermark = false), ImportOrder.SELECTION) { _, _ -> }
             check(result.failed.isEmpty() && result.bookIds.size == 1) { "Image import failed: $tag" }

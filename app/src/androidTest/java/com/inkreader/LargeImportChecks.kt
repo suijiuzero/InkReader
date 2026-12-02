@@ -36,13 +36,14 @@ object LargeImportChecks {
             }
         }
         val started = SystemClock.elapsedRealtime()
+        val startedCpu = android.os.Process.getElapsedCpuTime()
         try {
             return work()
         } finally {
             val elapsed = SystemClock.elapsedRealtime() - started
             sampler.interrupt()
             sampler.join()
-            stages.put(name, JSONObject().put("elapsedMs", elapsed).put("startHeapKiB", startHeap)
+            stages.put(name, JSONObject().put("elapsedMs", elapsed).put("cpuMs", android.os.Process.getElapsedCpuTime() - startedCpu).put("startHeapKiB", startHeap)
                 .put("sampledPeakHeapKiB", maxOf(peakHeap, heapKiB())).put("startPssKiB", startPss)
                 .put("sampledPeakPssKiB", maxOf(peakPss, Debug.getPss())).put("samples", samples + 1))
         }
@@ -50,7 +51,7 @@ object LargeImportChecks {
 
     suspend fun run(
         runner: Instrumentation, context: Context, style: String? = null,
-        repeats: Int = 1, changeBoundaries: Boolean = false
+        repeats: Int = 1, changeBoundaries: Boolean = false, includeStreaming: Boolean = false
     ): JSONObject {
         require(style == null || style == "long" || style == "short")
         require(repeats in 1..5)
@@ -158,6 +159,20 @@ object LargeImportChecks {
                         check(repo.book(bookId)!!.let { it.lastChapterIndex == anchorChapter && it.lastCharOffset == anchorOffset })
                     }
                     checkBook()
+                }
+                if (includeStreaming && !changeBoundaries) {
+                    val prepared = measure(stages, "prepareStreaming") { repo.prepareResplitSource(bookId, options) }
+                    prepared.use {
+                        val times = JSONObject(); val started = SystemClock.elapsedRealtime()
+                        val count = measure(stages, "resplitStreaming") {
+                            repo.resplitBook(bookId, it.options) { value ->
+                                val point = when (value) { .08f -> "sourceRebuilt"; .3f -> "planned"; .35f -> "readyToWrite"; .85f -> "filesStaged"; else -> null }
+                                if (point != null && !times.has(point)) times.put(point, SystemClock.elapsedRealtime() - started)
+                            }
+                        }
+                        check(count == 1320); checkBook()
+                        stages.getJSONObject("resplitStreaming").put("progressElapsedMs", times)
+                    }
                 }
                 rows.put(JSONObject().put("style", if (short) "short" else "long").put("bytes", file.length())
                     .put("stages", stages).put("chaptersVerified", 1320).put("progressUpdates", progress.size))

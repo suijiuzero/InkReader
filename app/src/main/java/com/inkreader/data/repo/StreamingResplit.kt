@@ -9,7 +9,8 @@ import java.io.File
 
 /** 大书只存行索引与实际批注/样式端点；正文和归一化均在磁盘上处理。 */
 class StreamingResplit(private val context: Context, private val db: InkDb,
-    private val files: FileStore, private val corrections: ChapterCorrectionStore) {
+    private val files: FileStore, private val corrections: ChapterCorrectionStore,
+    private val planCache: ChapterPlanCache? = null) {
     private fun checkpoint() = ParseCancellation.checkpoint()
     private class Points {
         var values = IntArray(256); var size = 0
@@ -59,7 +60,7 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
                     reconstructedFirstTitle = chapters.firstOrNull()?.title.orEmpty(),
                     ignoredHeadingLines = (memory?.ignored.orEmpty() - options.forcedHeadingLines) + options.ignoredHeadingLines,
                     forcedHeadingLines = (memory?.confirmed.orEmpty() - options.ignoredHeadingLines) + options.forcedHeadingLines)
-                val document = PreparedTxt(original, CharsetDetector.Result(Charsets.UTF_8, 0), source.fingerprint, effective)
+                val document = PreparedTxt(original, CharsetDetector.Result(Charsets.UTF_8, 0), source.fingerprint, effective, planCache = planCache)
                 val rawSections = document.sections
                 if (rawSections.isEmpty()) return chapters.size
                 progress(.3f)
@@ -111,19 +112,7 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
                     try {
                         sections.forEachIndexed { i, section ->
                             checkpoint(); progress(.35f + .5f * i / sections.size)
-                            val previous = chapters.getOrNull(i)?.fileName
-                            if (!hasRich && previous != null && oldPlain[i] &&
-                                section.length <= ChapterSplitter.MAX_CHAPTER_CHARS && section.length == source.lengths[i] &&
-                                previous !in retained && output.body(section) == files.read(previous)) {
-                                retained += previous
-                                outputNames += previous
-                                return@forEachIndexed
-                            }
-                            val name = files.newFileName(); staged += name
-                            outputNames += name
-                            val count = output.reader(section).use { files.write(name, it) }
-                            check(count == section.length)
-                            if (hasRich) {
+                            val metadata = if (hasRich) {
                                 // 样式块之外新增的标题/段落也必须覆盖，防止分页器整章退回纯文本。
                                 val complete = ArrayList<RichBlock>(); var cursor = 0
                                 fun gap(end: Int) {
@@ -141,8 +130,22 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
                                     gap(block.start); complete += block; cursor = block.end
                                 }
                                 gap(section.length)
-                                files.writeRich(name, RichChapter(section.length, complete, styles[i], links[i]).encode())
+                                RichChapter(section.length, complete, styles[i], links[i])
+                            } else null
+                            val previous = chapters.getOrNull(i)?.fileName
+                            if (previous != null &&
+                                ((metadata == null && oldPlain[i]) || (metadata != null && metadata == rich[i])) &&
+                                section.length <= ChapterSplitter.MAX_CHAPTER_CHARS && section.length == source.lengths[i] &&
+                                previous !in retained && output.body(section) == files.read(previous)) {
+                                retained += previous
+                                outputNames += previous
+                                return@forEachIndexed
                             }
+                            val name = files.newFileName(); staged += name
+                            outputNames += name
+                            val count = output.reader(section).use { files.write(name, it) }
+                            check(count == section.length)
+                            metadata?.let { files.writeRich(name, it.encode()) }
                         }
                         db.inTransaction {
                             checkpoint()

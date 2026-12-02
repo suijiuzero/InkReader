@@ -71,6 +71,14 @@ class AuditInstrumentation : Instrumentation() {
                 SQLiteDatabase.openDatabase(getDatabasePath(name).path, factory, SQLiteDatabase.CREATE_IF_NECESSARY, errorHandler)
         }
         try {
+            if (auditArguments?.getString("richPipeline") == "true") {
+                val report = runBlocking { RichPipelineChecks.run(isolated) }
+                results.putString("stream", report.toString(2)); finish(-1, results); return
+            }
+            if (auditArguments?.getString("epubPipeline") == "true") {
+                val report = runBlocking { EpubPipelineChecks.run(isolated) }
+                results.putString("stream", report.toString(2)); finish(-1, results); return
+            }
             if (auditArguments?.getString("numberedEpub") == "true") {
                 val input = File(targetContext.cacheDir, "numbered-epub-input.epub").takeIf { it.isFile }
                 val expected = File(targetContext.cacheDir, "numbered-epub-expected.json").takeIf { it.isFile }
@@ -192,7 +200,8 @@ class AuditInstrumentation : Instrumentation() {
                 val report = runBlocking {
                     LargeImportChecks.run(this@AuditInstrumentation, isolated, auditArguments?.getString("largeImportStyle"),
                         auditArguments?.getString("resplitRepeats")?.toInt() ?: 1,
-                        changeBoundaries = auditArguments?.getString("resplitChangeBoundaries") == "true")
+                        changeBoundaries = auditArguments?.getString("resplitChangeBoundaries") == "true",
+                        includeStreaming = auditArguments?.getString("includeStreaming") == "true")
                 }
                 results.putString("stream", report.toString(2))
                 finish(-1, results)

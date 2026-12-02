@@ -59,7 +59,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
             }
         } }
     }
-    fun write(output: OutputStream, bookId: Long? = null) = synchronized(gate) {
+    fun write(output: OutputStream, bookId: Long? = null, fastCompression: Boolean = false) = synchronized(gate) {
         db.inTransaction {
             val books = rows("books", if (bookId == null) "ORDER BY id" else "WHERE id=?", bookId?.let { arrayOf(it.toString()) })
             require(bookId == null || books.length() == 1)
@@ -68,6 +68,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
             val globalBackground = if (bookId == null) backgrounds.global() else null
             globalBackground?.assetKey?.let { backgroundKeys += it }
             ZipOutputStream(output.buffered()).use { zip ->
+                if (fastCompression) zip.setLevel(java.util.zip.Deflater.BEST_SPEED)
                 val buffer = ByteArray(32768)
                 val hash = MessageDigest.getInstance("SHA-256")
                 fun add(name: String, file: File) {

@@ -7,7 +7,8 @@ import java.io.Reader
 
 /** Chapter bodies are ranges, not retained Strings. Consumers materialize at most one bounded chapter. */
 class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, val fingerprint: String,
-    val options: SplitOptions, existing: List<Section>? = null, previousPlan: ChapterPlan? = null) : Closeable {
+    val options: SplitOptions, existing: List<Section>? = null, previousPlan: ChapterPlan? = null,
+    planCache: ChapterPlanCache? = null) : Closeable {
     data class Piece(val start: Int, val end: Int, val literal: String? = null) {
         val length get() = literal?.length ?: end - start
     }
@@ -18,7 +19,8 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
     }
     val plan: ChapterPlan = previousPlan ?: if (options.mode in listOf(SplitMode.PER_FILE, SplitMode.FIXED_SIZE))
         ChapterPlan(emptyList(), emptyList(), emptyList(), 0, false, false)
-        else ChapterSplitter.plan(text.lines, text.length, options)
+        else planCache?.plan(text.lines, text.length, options) { ChapterPlanCache.fingerprint(text.file) }
+            ?: ChapterSplitter.plan(text.lines, text.length, options)
     val title: String? = TxtParser.detectTitle(text.lines.asSequence())
     val sections: List<Section> by lazy {
         val all = existing ?: assemble()

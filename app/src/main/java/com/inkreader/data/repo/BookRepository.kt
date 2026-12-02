@@ -62,7 +62,9 @@ class BookRepository(context: Context) {
     val db = InkDb(appContext)
     val files = FileStore(appContext)
     val readerBackgrounds = ReaderBackgroundRepository(appContext, db, files)
-    private val indexedTxt = IndexedTxtStore(File(appContext.cacheDir, "indexed-txt"))
+    private val chapterPlans = com.inkreader.parse.ChapterPlanCache()
+    private val indexedTxt = IndexedTxtStore(File(appContext.cacheDir, "indexed-txt"), chapterPlans)
+    val chapterPlanCacheHits: Int get() = chapterPlans.hits
     private val corrections = ChapterCorrectionStore(appContext)
     private val archive = LibraryArchive(appContext, db, files)
     private val undo = BookUndoStore(appContext, archive)
@@ -640,6 +642,38 @@ class BookRepository(context: Context) {
         override fun close() = release()
     }
 
+    private data class ParsedKey(val digest: String, val name: String, val options: SplitOptions)
+    private data class ParsedEntry(val key: ParsedKey, val value: FileParse)
+    @Volatile private var preparedDocument: ParsedEntry? = null
+    @Volatile var preparedDocumentCacheHits: Int = 0; private set
+
+    /** One bounded preview result; detached images cannot reference a closed ZIP. */
+    private fun retainDocument(key: ParsedKey, parsed: FileParse, cancellation: CoroutineContext) {
+        val imageBytes = parsed.images.values.sumOf { it.size.toLong() }
+        val chars = parsed.parts.sumOf { it.content.length.toLong() + it.title.length + it.volume.length } +
+            parsed.sourceParts.orEmpty().sumOf { it.length.toLong() } + (parsed.sourceText?.length ?: 0) +
+            (parsed.metaTitle?.length ?: 0) + parsed.author.length + parsed.textPreview.length
+        val choiceBytes = (key.name.length.toLong() + key.options.customPattern.length + key.options.sourceFingerprint.length +
+            key.options.textEncoding.length + key.options.reconstructedFirstTitle.length) * 2 +
+            (key.options.ignoredHeadingLines.size.toLong() + key.options.forcedHeadingLines.size) * 64
+        val estimate = chars * 2 + imageBytes + parsed.parts.size * 256L +
+            parsed.sourceParts.orEmpty().size * 64L + parsed.images.size * 256L + choiceBytes
+        if (imageBytes > 4L * 1024 * 1024 || estimate > 32L * 1024 * 1024) return
+        val detached = parsed.images.mapValues { (_, image) ->
+            cancellation.ensureActive(); com.inkreader.parse.ParseCancellation.checkpoint()
+            val bytes = image.readBytes()
+            check(bytes.size == image.size && com.inkreader.parse.DocumentImages.hash(bytes) == image.key)
+            com.inkreader.parse.DocumentImage(image.key, bytes, image.width, image.height)
+        }
+        preparedDocument = ParsedEntry(key, parsed.copy(parts = parsed.parts.toList(), sourceParts = parsed.sourceParts?.toList(),
+            images = detached, release = {}))
+    }
+    private fun parsedKey(digest: String, name: String, options: SplitOptions) = ParsedKey(digest, name, options.copy(
+        ignoredHeadingLines = options.ignoredHeadingLines.toSet(), forcedHeadingLines = options.forcedHeadingLines.toSet()))
+    private fun cachedDocument(key: ParsedKey): FileParse? = preparedDocument?.takeIf { it.key == key }?.let {
+        preparedDocumentCacheHits++; it.value.copy(release = {})
+    }
+
     /** 章节正文定稿：正文（纯文本）+ 可选的样式覆盖 */
     private class ChapterBody(val text: String, val rich: RichChapter?,
         val images: Map<String, com.inkreader.parse.DocumentImage> = emptyMap())
@@ -678,7 +712,12 @@ class BookRepository(context: Context) {
                 throw ParseException(ParseErrorCode.NO_CONTENT, DocumentFormat.TXT)
             return FileParse(parsed.parts, parsed.title, "", SourceType.TXT, parsed.analysis, parsed.encoding, parsed.textPreview)
         }
-        return parseDocument(DocumentParsers.parse(bytes, name), options)
+        val key = parsedKey(com.inkreader.parse.DocumentImages.hash(bytes), name, options)
+        cachedDocument(key)?.let { return it }
+        preparedDocument = null
+        val parsed = parseDocument(DocumentParsers.parse(bytes, name), options)
+        retainDocument(key, parsed, EmptyCoroutineContext)
+        return parsed
     }
 
     private fun parseDocument(doc: com.inkreader.parse.ParsedDoc, options: SplitOptions): FileParse {
@@ -1340,7 +1379,7 @@ class BookRepository(context: Context) {
         val estimated = oldChapters.sumOf { it.charCount.toLong() + it.title.length + 4 }
         if (options.sourceFingerprint.isNotEmpty() || estimated > charBudget || oldChapters.any { files.file(it.fileName).length() > charBudget * 4 }) {
             return undo.prepare(bookId).use { pending ->
-                StreamingResplit(appContext, db, files, corrections).run(book, oldChapters, options, pending::commit, onProgress)
+                StreamingResplit(appContext, db, files, corrections, chapterPlans).run(book, oldChapters, options, pending::commit, onProgress)
             }
         }
 
@@ -1350,6 +1389,7 @@ class BookRepository(context: Context) {
         val oldChapterGlobalStarts = IntArray(oldChapters.size)
         val oldLengths = IntArray(oldChapters.size)
         val oldPlain = BooleanArray(oldChapters.size)
+        val oldMetadata = arrayOfNulls<RichChapter>(oldChapters.size)
         val oldRich = ArrayList<Pair<Int, RichChapter>>()
         for ((i, ch) in oldChapters.withIndex()) {
             com.inkreader.parse.ParseCancellation.checkpoint()
@@ -1365,6 +1405,7 @@ class BookRepository(context: Context) {
             oldPlain[i] = !files.hasRich(ch.fileName)
             if (!oldPlain[i]) {
                 RichChapter.decode(files.readRich(ch.fileName))?.takeIf { it.len == body.length }?.let {
+                    oldMetadata[i] = it
                     oldRich += fullSb.length to it
                 }
             }
@@ -1389,7 +1430,7 @@ class BookRepository(context: Context) {
             ignoredHeadingLines = (memory?.ignored.orEmpty() - options.forcedHeadingLines) + options.ignoredHeadingLines,
             forcedHeadingLines = (memory?.confirmed.orEmpty() - options.ignoredHeadingLines) + options.forcedHeadingLines)
         onProgress(.12f)
-        val newParts = ChapterSplitter.splitForResplit(normalized, book.title, effectiveOptions) { onProgress(.16f) }
+        val newParts = ChapterSplitter.splitForResplit(normalized, book.title, effectiveOptions, chapterPlans) { onProgress(.16f) }
         if (newParts.isEmpty()) return oldChapters.size
         onProgress(.20f)
         val outputBodies = newParts.map { it.content }
@@ -1400,14 +1441,27 @@ class BookRepository(context: Context) {
         } else TextRemap.locate(mappings, oldPosition)
         onProgress(.24f)
 
+        // Original chapter ranges are ordered and disjoint. Restrict style/link
+        // migration to overlapping chapters, and locate blocks by source position.
+        val richStarts = IntArray(oldRich.size) { oldRich[it].first }
+        val richEnds = IntArray(oldRich.size) { oldRich[it].first + oldRich[it].second.len }
+        fun sourceBlockAt(position: Int): RichBlock? {
+            val (base, rich) = oldRich.getOrNull(TextRemap.lowerBound(richEnds, position + 1)) ?: return null
+            if (position < base) return null
+            return rich.blocks.firstOrNull { position in (base + it.start) until (base + it.end) }
+        }
+
         fun mappedRich(text: String, map: IntArray): RichChapter? {
             if (map.isEmpty() || oldRich.isEmpty()) return null
-            val spans = oldRich.flatMap { (base, rich) -> rich.spans.mapNotNull { s ->
+            val first = TextRemap.lowerBound(richEnds, map.first() + 1)
+            val last = TextRemap.lowerBound(richStarts, map.last() + 1)
+            val relevant = oldRich.subList(first, maxOf(first, last))
+            val spans = relevant.flatMap { (base, rich) -> rich.spans.mapNotNull { s ->
                 val start = TextRemap.lowerBound(map, base + s.start)
                 val end = TextRemap.lowerBound(map, base + s.end)
                 if (end > start) s.copy(start = start, end = end) else null
             } }
-            val links = oldRich.flatMap { (base, rich) -> rich.links.mapNotNull { s ->
+            val links = relevant.flatMap { (base, rich) -> rich.links.mapNotNull { s ->
                 val start = TextRemap.lowerBound(map, base + s.start)
                 val end = TextRemap.lowerBound(map, base + s.end)
                 if (end > start) s.copy(start = start, end = end) else null
@@ -1418,9 +1472,7 @@ class BookRepository(context: Context) {
                 val end = text.indexOf("\n\n", start).let { if (it < 0) text.length else it }
                 if (end > start) {
                     val sourcePos = map[start]
-                    val sourceBlock = oldRich.firstNotNullOfOrNull { (base, rich) ->
-                        rich.blocks.firstOrNull { sourcePos in (base + it.start) until (base + it.end) }
-                    }
+                    val sourceBlock = sourceBlockAt(sourcePos)
                     blocks += sourceBlock?.copy(start = start, end = end)
                         ?: RichBlock(RichKind.BODY, 0, "", start, end)
                 }
@@ -1447,10 +1499,12 @@ class BookRepository(context: Context) {
             onProgress(.3f + .55f * i / newParts.size)
             // 已落盘的是显示正文，绝不能再次解释为 Markdown。
             val body = ChapterBody(p.content, mappings?.let { mappedRich(p.content, it[i]) })
-            // Keep the existing file only when the complete plain body is identical.
+            // Reuse only when both the complete body and its image/style metadata
+            // are identical. Retained files must never enter rollback cleanup.
             // Retained files never enter the rollback list for newly staged writes.
             val sameFile = oldChapters.getOrNull(i)?.fileName?.takeIf {
-                body.rich == null && oldPlain[i] && oldLengths[i] == body.text.length &&
+                ((body.rich == null && oldPlain[i]) || (body.rich != null && body.rich == oldMetadata[i])) &&
+                    oldLengths[i] == body.text.length &&
                     fullText.regionMatches(oldChapterGlobalStarts[i], body.text, 0, body.text.length) &&
                     retainedFiles.add(it)
             }
@@ -1911,6 +1965,7 @@ class BookRepository(context: Context) {
         val staged = try { File.createTempFile("epub-import-", ".zip", appContext.cacheDir) }
         catch (e: IOException) { throw ParseException(ParseErrorCode.READ_FAILED, DocumentFormat.EPUB, e.message) }
         var zip: java.util.zip.ZipFile? = null
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
         fun release() {
             runCatching { zip?.close() }
             staged.delete()
@@ -1927,6 +1982,7 @@ class BookRepository(context: Context) {
                             if (count < 0) break
                             size += count
                             if (size > MAX_IMPORT_BYTES) throw ParseException(ParseErrorCode.TOO_LARGE, DocumentFormat.EPUB)
+                            digest.update(buffer, 0, count)
                             output.write(buffer, 0, count)
                         }
                         if (size == 0L) throw ParseException(ParseErrorCode.EMPTY, DocumentFormat.EPUB)
@@ -1935,6 +1991,13 @@ class BookRepository(context: Context) {
             } catch (e: IOException) {
                 throw ParseException(ParseErrorCode.READ_FAILED, DocumentFormat.EPUB, e.message)
             }
+            val fingerprint = digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
+            val key = parsedKey(fingerprint, name, options)
+            cachedDocument(key)?.let {
+                release()
+                return it
+            }
+            preparedDocument = null
             fun parseOther(extension: String? = null): FileParse {
                 val actualName = extension?.let { name.substringBeforeLast('.') + "." + it } ?: name
                 val bytes = staged.inputStream().use { readBounded(it, MAX_IMPORT_BYTES, cancellation) }
@@ -1959,7 +2022,9 @@ class BookRepository(context: Context) {
             if (alternate != null) return parseOther(alternate)
             val entries = com.inkreader.parse.EpubArchive.Reader(archive) { cancellation.ensureActive() }
             val doc = com.inkreader.parse.EpubParser().parse(entries, name)
-            return parseDocument(doc, options).copy(release = ::release)
+            val parsed = parseDocument(doc, options)
+            retainDocument(key, parsed, cancellation)
+            return parsed.copy(release = ::release)
         } catch (e: Throwable) {
             release()
             if (e is ParseException || e is CancellationException || e !is Exception) throw e

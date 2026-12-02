@@ -135,6 +135,8 @@ object ChapterSplitter {
     /** 只认「章 / 回 / 話 / 话」 */
     private val cnLabeledTitleChap = labeledTitle(CH_MARKS_CHAP)
     private val cnBracketTitleChap = bracketTitle(CH_MARKS_CHAP)
+    private val cnLabeledSectionTitle = labeledTitle("節节")
+    private val cnBracketSectionTitle = bracketTitle("節节")
 
     /**
      * 「上级划分标题」：`第二卷 惊雷`、`第三部 风云`、`巻2 風の章`、`卷三 风起`
@@ -288,6 +290,13 @@ object ChapterSplitter {
         "最新章节", "手机阅读", "本站域名", "一秒记住", "无弹窗", "小说网",
         "手打吧", "txt下载", "电子书下载", "求月票", "求订阅", "求收藏", "加更规则"
     )
+    private val watermarkInitialMasks = IntArray(65536).also { masks ->
+        watermarkKeywords.forEachIndexed { index, keyword ->
+            val initial = keyword.first().code
+            masks[initial] = masks[initial] or (1 shl index)
+            if (keyword == "txt下载") masks['T'.code] = masks['T'.code] or (1 shl index)
+        }
+    }
 
     private fun isWatermarkLine(trimmed: String): Boolean {
         val wrapped = (trimmed.startsWith("===") && trimmed.endsWith("===")) ||
@@ -299,8 +308,14 @@ object ChapterSplitter {
         if ((wrapped || urlPrefix) && watermarkUrl.containsMatchIn(trimmed)) return isRemovableWatermark(trimmed)
         if (!wrapped && trimmed.length > 45) return false
         val required = if (wrapped) 1 else 2
+        // Most short prose lines contain none of these keyword initials. One scan
+        // avoids thirteen repeated substring searches without changing the rules.
+        var candidates = 0
+        for (c in trimmed) candidates = candidates or watermarkInitialMasks[c.code]
+        if (Integer.bitCount(candidates) < required) return false
         var matches = 0
-        for (keyword in watermarkKeywords) {
+        for ((index, keyword) in watermarkKeywords.withIndex()) {
+            if (candidates and (1 shl index) == 0) continue
             val found = if (keyword == "txt下载") {
                 "下载" in trimmed && trimmed.contains(keyword, ignoreCase = true)
             } else keyword in trimmed
@@ -407,8 +422,9 @@ object ChapterSplitter {
     ): List<Part> = splitInternal(text, fallbackTitle, options, null)
 
     internal fun splitForResplit(
-        text: String, fallbackTitle: String, options: SplitOptions, onPlanned: () -> Unit
-    ): List<Part> = splitInternal(text, fallbackTitle, options, null, onPlanned)
+        text: String, fallbackTitle: String, options: SplitOptions, planCache: ChapterPlanCache? = null,
+        onPlanned: () -> Unit
+    ): List<Part> = splitInternal(text, fallbackTitle, options, null, onPlanned, planCache)
 
     fun analyze(
         text: String,
@@ -431,7 +447,7 @@ object ChapterSplitter {
 
     private fun splitInternal(
         text: String, fallbackTitle: String, options: SplitOptions, trace: AnalysisTrace?,
-        onPlanned: (() -> Unit)? = null
+        onPlanned: (() -> Unit)? = null, planCache: ChapterPlanCache? = null
     ): List<Part> {
         if (text.isBlank()) return listOf(Part(fallbackTitle, ""))
 
@@ -451,7 +467,8 @@ object ChapterSplitter {
 
         val lines = text.split("\n")
 
-        val plan = plan(lines, text.length, options)
+        val plan = planCache?.plan(lines, text.length, options) { ChapterPlanCache.fingerprint(text) }
+            ?: plan(lines, text.length, options)
         onPlanned?.invoke()
         if (trace != null) {
             trace.decisions += plan.decisions
@@ -695,10 +712,10 @@ object ChapterSplitter {
     }
 
     /** 去掉开头的「第X章/回/节」与空白，只留章名，用于判断两行是不是同一章的重复。 */
+    private val subtitleChapterPrefix = Regex("^第\\s*[0-9０-９一二三四五六七八九十百千零两〇○]{1,10}\\s*[章回节節话話卷][\\s:：、.]*")
     private fun headingSubtitle(raw: String): String {
         val t = raw.trim()
-        val m = Regex("^第\\s*[0-9０-９一二三四五六七八九十百千零两〇○]{1,10}\\s*[章回节節话話卷][\\s:：、.]*")
-            .find(t)
+        val m = subtitleChapterPrefix.find(t)
         val rest = if (m != null) t.substring(m.range.last + 1).trim() else t
         return rest.filterNot { it.isWhitespace() }.takeIf { it.isNotEmpty() } ?: t.filterNot { it.isWhitespace() }
     }
@@ -1743,7 +1760,7 @@ object ChapterSplitter {
      */
     fun chapterLevelOrderFromTitle(title: String): Int? {
         val canonical = headingText(title)
-        if (cnSectionOnlyTitle.matches(canonical) || labeledTitle("節节").matches(canonical) || bracketTitle("節节").matches(canonical)) return null
+        if (cnSectionOnlyTitle.matches(canonical) || cnLabeledSectionTitle.matches(canonical) || cnBracketSectionTitle.matches(canonical)) return null
         return orderOf(title, CH_MARKS_STRICT)
     }
 
@@ -1834,29 +1851,40 @@ object ChapterSplitter {
             parseNumberToken(token)?.let { return it }
         }
         // Entire numeric headings include Chinese positional and financial numerals.
-        if (Regex("^[IVXLCDM]{1,9}\\.$").matches(t)) parseNumberToken(t.removeSuffix("."))?.let { return it }
+        if (dottedRomanOrder.matches(t)) parseNumberToken(t.removeSuffix("."))?.let { return it }
         parseNumberToken(t)?.let { return it }
         return null
     }
 
+    // Chapter numbering is queried repeatedly while scoring, checking sequences,
+    // assigning volumes and sorting. Compile these fixed grammars once.
+    private val cnOrderPatterns = listOf(CH_MARKS, CH_MARKS_STRICT).associateWith { marks ->
+        Regex("第\\s*($SPACED_CN_NUMBER)\\s*[$marks]") to
+            Regex("^([$KANJI_DIGITS]{1,10})\\s*[$marks](?=\\s|[:：.、（(【\\[]|$)")
+    }
+    private val dottedRomanOrder = Regex("^[IVXLCDM]{1,9}\\.$")
+    private val bareVolumeOrder = Regex("^\\s*[卷巻]\\s*([$KANJI_DIGITS]{1,10})")
+    private val punctuatedOrder = Regex("^\\s*[（(]?\\s*([$KANJI_DIGITS]{1,4})\\s*[)）、.．，,：:]")
+    private val englishNumberSeparator = Regex("[\\s\\-]+")
+
     private fun numberedOrder(t: String, marks: String): Int? {
         romanTitled.matchEntire(t)?.let { match -> romanToInt(match.groupValues[1])?.let { return it } }
-        Regex("第\\s*($SPACED_CN_NUMBER)\\s*[$marks]").find(t)?.let { m ->
+        val (prefixed, bare) = cnOrderPatterns.getValue(marks)
+        prefixed.find(t)?.let { m ->
             parseNumberToken(m.groupValues[1])?.let { return it }
         }
-        Regex("^([$KANJI_DIGITS]{1,10})\\s*[$marks](?=\\s|[:：.、（(【\\[]|$)").find(t)?.let { m ->
+        bare.find(t)?.let { m ->
             parseNumberToken(m.groupValues[1])?.let { return it }
         }
-        Regex("(?i)\\b(?:$EN_ALL_WORDS)$EN_NUMBER($NUM)")
-            .find(t)?.let { m ->
+        enMarkerRegex.find(t)?.let { m ->
                 parseNumberToken(m.groupValues[1])?.let { return it }
             }
         // 裸卷号：`卷三`、`巻2`
-        Regex("^\\s*[卷巻]\\s*([$KANJI_DIGITS]{1,10})").find(t)?.let { m ->
+        bareVolumeOrder.find(t)?.let { m ->
             parseNumberToken(m.groupValues[1])?.let { return it }
         }
         // 中文序号行首：`一、xxx`、`（十二）xxx`
-        Regex("^\\s*[（(]?\\s*([$KANJI_DIGITS]{1,4})\\s*[)）、.．，,：:]").find(t)?.let { m ->
+        punctuatedOrder.find(t)?.let { m ->
             parseNumberToken(m.groupValues[1])?.let { return it }
         }
         return null
@@ -1932,7 +1960,7 @@ object ChapterSplitter {
     }
 
     private fun englishToInt(s: String): Int? {
-        val words = s.lowercase().split(Regex("[\\s\\-]+"))
+        val words = s.lowercase().split(englishNumberSeparator)
             .filter { it.isNotEmpty() && it != "and" }
         if (words.isEmpty()) return null
         var total = 0
