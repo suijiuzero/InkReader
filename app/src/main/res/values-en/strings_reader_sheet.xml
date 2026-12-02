@@ -104,6 +104,7 @@
     <string name="sheets_toc_default_volume">Main Volume</string>
     <string name="sheets_toc_expand_all">Expand</string>
     <string name="sheets_toc_collapse_all">Collapse</string>
+    <string name="sheets_toc_current_read_percent">Read to %1$d%%</string>
     <string name="sheets_toc_jump_top">Jump to top</string>
     <string name="sheets_toc_jump_bottom">Jump to bottom</string>
 </resources>

@@ -79,6 +79,7 @@ import com.inkreader.parse.ChapterSplitter
 import com.inkreader.tts.SleepMode
 import com.inkreader.tts.TtsState
 import com.inkreader.ui.component.InkChip
+import com.inkreader.ui.component.InkFastScroller
 import com.inkreader.ui.component.InkIcon
 import com.inkreader.ui.component.InkIconButton
 import com.inkreader.ui.component.InkProgress
@@ -302,6 +303,16 @@ fun TocDrawer(
     var tab by remember { mutableStateOf(TocTab.CHAPTERS) }
     val tags = session.pageTags()
 
+    // 阅读状态样式的数据源：墨阅没有逐章已读标记，状态一律按章节真实序号与
+    // 当前阅读位置（session.chapterIndex）的关系推导；当前章百分比来自
+    // session.chapterProgress()（按章内字数偏移算的真实章内进度）
+    val currentChapterPercent = (session.chapterProgress() * 100).toInt().coerceIn(0, 100)
+    fun readStateOf(idx: Int): ChapterReadState = when {
+        idx < session.chapterIndex -> ChapterReadState.READ
+        idx == session.chapterIndex -> ChapterReadState.CURRENT
+        else -> ChapterReadState.UNREAD
+    }
+
     val defaultVolLabel = stringResource(R.string.sheets_toc_default_volume)
 
     // 构建「卷 → 章」二级分组：当至少存在一章带有明确卷名时启用二级折叠目录
@@ -371,6 +382,25 @@ fun TocDrawer(
                 }
             }
         }
+    }
+
+    // 快速滚动钮的「行 → 标签」映射：与下方章节 LazyColumn 的实际行序严格一致
+    // （分卷模式含卷头行，折叠的卷只占卷头一行；平铺模式即章节序）
+    val tocRowLabels: List<Pair<String, String?>> = if (volumeBuckets.isEmpty()) {
+        session.chapters.mapIndexed { i, c ->
+            stringResource(R.string.label_chapter_n, i + 1) to c.title
+        }
+    } else {
+        val rows = ArrayList<Pair<String, String?>>()
+        for (bucket in volumeBuckets) {
+            rows += bucket.volumeTitle to null
+            if (collapsedVolumes[bucket.volumeTitle] != true) {
+                for ((chapIdx, c) in bucket.items) {
+                    rows += stringResource(R.string.label_chapter_n, chapIdx + 1) to c.title
+                }
+            }
+        }
+        rows
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -465,90 +495,114 @@ fun TocDrawer(
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(stringResource(R.string.sheets_toc_empty_chapters), style = InkType.UiLabel, color = p.textFaint)
                     }
-                } else if (volumeBuckets.isNotEmpty()) {
-                    // 二级折叠目录（卷 → 章）
-                    LazyColumn(
-                        state = chapterListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        volumeBuckets.forEachIndexed { vIdx, bucket ->
-                            val isCollapsed = collapsedVolumes[bucket.volumeTitle] == true
-                            val hasCurrent = bucket.items.any { it.first == session.chapterIndex }
-                            item(key = "vol_${vIdx}_${bucket.volumeTitle}") {
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = if (vIdx > 0) 6.dp else 0.dp)
-                                        .clip(CardShape)
-                                        .background(if (hasCurrent) p.accentSoft.copy(alpha = 0.65f) else p.background)
-                                        .border(1.dp, if (hasCurrent) p.accent.copy(alpha = 0.3f) else p.divider, CardShape)
-                                        .clickable {
-                                            collapsedVolumes[bucket.volumeTitle] = !isCollapsed
+                } else {
+                    Box(Modifier.fillMaxSize()) {
+                        if (volumeBuckets.isNotEmpty()) {
+                            // 二级折叠目录（卷 → 章）
+                            LazyColumn(
+                                state = chapterListState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 20.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                volumeBuckets.forEachIndexed { vIdx, bucket ->
+                                    val isCollapsed = collapsedVolumes[bucket.volumeTitle] == true
+                                    val hasCurrent = bucket.items.any { it.first == session.chapterIndex }
+                                    item(key = "vol_${vIdx}_${bucket.volumeTitle}") {
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = if (vIdx > 0) 6.dp else 0.dp)
+                                                .clip(CardShape)
+                                                .background(if (hasCurrent) p.accentSoft.copy(alpha = 0.65f) else p.background)
+                                                .border(1.dp, if (hasCurrent) p.accent.copy(alpha = 0.3f) else p.divider, CardShape)
+                                                .clickable {
+                                                    collapsedVolumes[bucket.volumeTitle] = !isCollapsed
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            InkIcon(
+                                                res = if (isCollapsed) R.drawable.ic_right else R.drawable.ic_down,
+                                                contentDescription = null,
+                                                tint = if (hasCurrent) p.accent else p.textSecondary,
+                                                size = 15
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = bucket.volumeTitle,
+                                                fontFamily = FontFamily.SansSerif,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                color = if (hasCurrent) p.accent else p.textPrimary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = pluralStringResource(
+                                                    R.plurals.plural_chapters,
+                                                    bucket.items.size,
+                                                    bucket.items.size
+                                                ),
+                                                style = InkType.Caption.copy(fontSize = 10.5.sp),
+                                                color = p.textFaint
+                                            )
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    InkIcon(
-                                        res = if (isCollapsed) R.drawable.ic_right else R.drawable.ic_down,
-                                        contentDescription = null,
-                                        tint = if (hasCurrent) p.accent else p.textSecondary,
-                                        size = 15
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = bucket.volumeTitle,
-                                        fontFamily = FontFamily.SansSerif,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp,
-                                        color = if (hasCurrent) p.accent else p.textPrimary,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = pluralStringResource(
-                                            R.plurals.plural_chapters,
-                                            bucket.items.size,
-                                            bucket.items.size
-                                        ),
-                                        style = InkType.Caption.copy(fontSize = 10.5.sp),
-                                        color = p.textFaint
-                                    )
+                                    }
+                                    if (!isCollapsed) {
+                                        itemsIndexed(
+                                            items = bucket.items,
+                                            key = { _, pair -> pair.second.id }
+                                        ) { _, (chapIdx, c) ->
+                                            TocChapterRow(
+                                                index = chapIdx,
+                                                title = c.title,
+                                                state = readStateOf(chapIdx),
+                                                currentPercent = if (chapIdx == session.chapterIndex) {
+                                                    currentChapterPercent
+                                                } else {
+                                                    null
+                                                },
+                                                indented = true,
+                                                onClick = { onJump(chapIdx, 0) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            if (!isCollapsed) {
-                                itemsIndexed(
-                                    items = bucket.items,
-                                    key = { _, pair -> pair.second.id }
-                                ) { _, (chapIdx, c) ->
-                                    val current = chapIdx == session.chapterIndex
+                        } else {
+                            // 普通单层目录
+                            LazyColumn(
+                                state = chapterListState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 20.dp)
+                            ) {
+                                itemsIndexed(session.chapters, key = { _, c -> c.id }) { i, c ->
                                     TocChapterRow(
-                                        index = chapIdx,
+                                        index = i,
                                         title = c.title,
-                                        current = current,
-                                        indented = true,
-                                        onClick = { onJump(chapIdx, 0) }
+                                        state = readStateOf(i),
+                                        currentPercent = if (i == session.chapterIndex) {
+                                            currentChapterPercent
+                                        } else {
+                                            null
+                                        },
+                                        indented = false,
+                                        onClick = { onJump(i, 0) }
                                     )
                                 }
                             }
                         }
-                    }
-                } else {
-                    // 普通单层目录
-                    LazyColumn(
-                        state = chapterListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 20.dp)
-                    ) {
-                        itemsIndexed(session.chapters, key = { _, c -> c.id }) { i, c ->
-                            val current = i == session.chapterIndex
-                            TocChapterRow(
-                                index = i,
-                                title = c.title,
-                                current = current,
-                                indented = false,
-                                onClick = { onJump(i, 0) }
+                        if (session.chapters.size > 30) {
+                            InkFastScroller(
+                                listState = chapterListState,
+                                itemCount = tocRowLabels.size,
+                                labelForIndex = { tocRowLabels[it].first },
+                                subLabelForIndex = { tocRowLabels[it].second },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .padding(end = 4.dp, top = 10.dp, bottom = 10.dp)
                             )
                         }
                     }
@@ -601,15 +655,20 @@ fun TocDrawer(
     }
 }
 
+/** 章节相对当前阅读位置的状态（目录行阅读状态样式）：已读完 / 正在读 / 未读 */
+private enum class ChapterReadState { READ, CURRENT, UNREAD }
+
 @Composable
 private fun TocChapterRow(
     index: Int,
     title: String,
-    current: Boolean,
+    state: ChapterReadState,
+    currentPercent: Int?,
     indented: Boolean,
     onClick: () -> Unit
 ) {
     val p = LocalInkPalette.current
+    val current = state == ChapterReadState.CURRENT
     Row(
         Modifier
             .fillMaxWidth()
@@ -638,9 +697,23 @@ private fun TocChapterRow(
             fontWeight = if (current) FontWeight.Medium else FontWeight.Normal,
             fontSize = 13.5.sp,
             lineHeight = 19.sp,
-            color = if (current) p.accent else p.textPrimary,
+            // 已读完的章节整体变淡（次要文字色），正在读的高亮，未读保持原样
+            color = when (state) {
+                ChapterReadState.CURRENT -> p.accent
+                ChapterReadState.READ -> p.textSecondary
+                ChapterReadState.UNREAD -> p.textPrimary
+            },
             modifier = Modifier.weight(1f)
         )
+        if (current && currentPercent != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.sheets_toc_current_read_percent, currentPercent),
+                style = InkType.Caption.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                color = p.accent
+            )
+            Spacer(Modifier.width(6.dp))
+        }
         if (current) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(p.accent))
         }
