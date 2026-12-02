@@ -90,6 +90,7 @@ import com.inkreader.ui.component.CardShape
 import com.inkreader.ui.component.ChapterReadState
 import com.inkreader.ui.component.CoverCache
 import com.inkreader.ui.component.chapterReadStateOf
+import com.inkreader.ui.component.chapterTitleColor
 import com.inkreader.ui.component.CoverCropDialog
 import com.inkreader.ui.component.CoverDesignDialog
 import com.inkreader.ui.component.InkButton
@@ -1841,12 +1842,8 @@ private fun ChapterCard(
                 fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
                 fontSize = 14.5.sp,
                 lineHeight = 20.sp,
-                // 阅读状态样式（与阅读器目录同一套规则）：已读完变淡、正在读高亮、未读原样
-                color = when (state) {
-                    ChapterReadState.CURRENT -> p.accent
-                    ChapterReadState.READ -> p.textSecondary
-                    ChapterReadState.UNREAD -> p.textPrimary
-                },
+                // 阅读状态样式：标题色与阅读器目录共用 chapterTitleColor（已读变灰、在读高亮、未读原样）
+                color = p.chapterTitleColor(state),
                 softWrap = true
             )
             Spacer(Modifier.height(2.dp))

@@ -48,9 +48,10 @@ import com.inkreader.ui.theme.LocalInkPalette
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-private val CapsuleWidth = 30.dp
-private val CapsuleHeight = 84.dp
-private val CapsuleShape = RoundedCornerShape(15.dp)
+private val CapsuleWidth = 24.dp
+private val CapsuleHeight = 64.dp
+private val CapsuleHitWidth = 32.dp
+private val CapsuleShape = RoundedCornerShape(percent = 50)
 private val BubbleShape = RoundedCornerShape(10.dp)
 
 /**
@@ -62,8 +63,9 @@ private val BubbleShape = RoundedCornerShape(10.dp)
  *   （主标签如「第 512 章」，可选副标签如章节名），松手气泡消失；
  * - 列表不可滚动时不渲染（调用方一般再按条目数门槛决定是否挂载）。
  *
- * 命中区只有胶囊本体（30×84dp），轨道容器本身不拦截触摸，列表行其余区域的
- * 点击/手势不受影响。配色全部取 LocalInkPalette：胶囊用 surfaceHigh 浮层 +
+ * 视觉胶囊 24×64dp 居中，命中区外扩为 32×64dp 的透明区（好按但不显大），
+ * 轨道容器本身不拦截触摸，列表行其余区域的点击/手势不受影响。
+ * 配色全部取 LocalInkPalette：胶囊用 surfaceHigh 浮层 +
  * divider 描边，静止半透明不抢眼；拖动时描边与三角渐变到 accent，气泡用
  * textPrimary 反色底 + surface 文字（五套主题、深浅色下都成立）。
  *
@@ -180,15 +182,12 @@ fun InkFastScroller(
             }
         }
 
+        // 命中区（32×64dp 透明）承接拖动，视觉胶囊（24×64dp）居中显示
         Box(
             Modifier
                 .align(Alignment.TopEnd)
                 .offset { IntOffset(0, capsuleTopPx.roundToInt()) }
-                .size(CapsuleWidth, CapsuleHeight)
-                .shadow(capsuleElevation, CapsuleShape)
-                .clip(CapsuleShape)
-                .background(capsuleBg)
-                .border(1.dp, capsuleBorder, CapsuleShape)
+                .size(CapsuleHitWidth, CapsuleHeight)
                 .pointerInput(itemCount) {
                     detectDragGestures(
                         onDragStart = {
@@ -216,16 +215,26 @@ fun InkFastScroller(
                             }
                         }
                     )
-                }
+                },
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+            Box(
+                Modifier
+                    .size(CapsuleWidth, CapsuleHeight)
+                    .shadow(capsuleElevation, CapsuleShape)
+                    .clip(CapsuleShape)
+                    .background(capsuleBg)
+                    .border(1.dp, capsuleBorder, CapsuleShape)
             ) {
-                ScrollTriangle(up = true, color = triangleColor)
-                Spacer(Modifier.height(7.dp))
-                ScrollTriangle(up = false, color = triangleColor)
+                Column(
+                    Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    ScrollTriangle(up = true, color = triangleColor)
+                    Spacer(Modifier.height(5.dp))
+                    ScrollTriangle(up = false, color = triangleColor)
+                }
             }
         }
     }
@@ -234,7 +243,7 @@ fun InkFastScroller(
 /** 胶囊内的小三角（按主题色实心绘制，观感对齐参考图的上下双三角）。 */
 @Composable
 private fun ScrollTriangle(up: Boolean, color: Color) {
-    Canvas(Modifier.size(11.dp)) {
+    Canvas(Modifier.size(9.dp)) {
         val path = Path().apply {
             if (up) {
                 moveTo(size.width / 2f, 0f)

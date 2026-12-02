@@ -81,6 +81,7 @@ import com.inkreader.tts.TtsState
 import com.inkreader.ui.component.ChapterReadState
 import com.inkreader.ui.component.InkChip
 import com.inkreader.ui.component.chapterReadStateOf
+import com.inkreader.ui.component.chapterTitleColor
 import com.inkreader.ui.component.InkFastScroller
 import com.inkreader.ui.component.InkIcon
 import com.inkreader.ui.component.InkIconButton
@@ -692,12 +693,8 @@ private fun TocChapterRow(
             fontWeight = if (current) FontWeight.Medium else FontWeight.Normal,
             fontSize = 13.5.sp,
             lineHeight = 19.sp,
-            // 已读完的章节整体变淡（次要文字色），正在读的高亮，未读保持原样
-            color = when (state) {
-                ChapterReadState.CURRENT -> p.accent
-                ChapterReadState.READ -> p.textSecondary
-                ChapterReadState.UNREAD -> p.textPrimary
-            },
+            // 标题色与章节管理共用 chapterTitleColor：已读完变灰、正在读高亮、未读原样
+            color = p.chapterTitleColor(state),
             modifier = Modifier.weight(1f)
         )
         if (current && currentPercent != null) {
