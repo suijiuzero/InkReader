@@ -7,6 +7,12 @@
     <string name="cover_style_cosmic">幻想文学</string>
     <string name="cover_style_ink">东方水墨</string>
     <string name="cover_style_vintage">复古藏书</string>
+    <string name="cover_style_sea">月海书信</string>
+    <string name="cover_style_bamboo">竹影清风</string>
+    <string name="cover_style_floral">花笺拾光</string>
+    <string name="cover_style_geometry">几何诗篇</string>
+    <string name="cover_style_portal">未来回廊</string>
+    <string name="cover_style_snow">雪原松影</string>
     <string name="cover_palette">配色</string>
     <string name="cover_shuffle">随机换一款</string>
     <string name="cover_design_hint">仅改变默认封面；保存后生效。</string>

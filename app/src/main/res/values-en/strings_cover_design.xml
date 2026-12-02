@@ -7,6 +7,12 @@
     <string name="cover_style_cosmic">Cosmic</string>
     <string name="cover_style_ink">Ink landscape</string>
     <string name="cover_style_vintage">Vintage</string>
+    <string name="cover_style_sea">Moonlit sea</string>
+    <string name="cover_style_bamboo">Bamboo breeze</string>
+    <string name="cover_style_floral">Floral letter</string>
+    <string name="cover_style_geometry">Geometry</string>
+    <string name="cover_style_portal">Future passage</string>
+    <string name="cover_style_snow">Snowy pines</string>
     <string name="cover_palette">Palette</string>
     <string name="cover_shuffle">Try another cover</string>
     <string name="cover_design_hint">Changes apply to the default cover after saving.</string>

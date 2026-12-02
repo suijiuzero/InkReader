@@ -7,6 +7,12 @@
     <string name="cover_style_cosmic">幻想</string>
     <string name="cover_style_ink">水墨</string>
     <string name="cover_style_vintage">クラシック装丁</string>
+    <string name="cover_style_sea">月夜の海</string>
+    <string name="cover_style_bamboo">竹林の風</string>
+    <string name="cover_style_floral">花の便箋</string>
+    <string name="cover_style_geometry">幾何の詩</string>
+    <string name="cover_style_portal">未来回廊</string>
+    <string name="cover_style_snow">雪原の松</string>
     <string name="cover_palette">配色</string>
     <string name="cover_shuffle">ランダムに変更</string>
     <string name="cover_design_hint">保存すると標準表紙に反映されます。</string>

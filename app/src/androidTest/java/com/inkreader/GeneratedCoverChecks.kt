@@ -42,14 +42,14 @@ object GeneratedCoverChecks {
             check(renamed.coverSeed == original.coverSeed && GeneratedCover.style(original) == GeneratedCover.style(renamed)
                 && GeneratedCover.palette(original) == GeneratedCover.palette(renamed))
             passed += "renaming preserves stored seed, composition and palette"
-            repo.updateCoverDesign(id, original.coverSeed, 4, 2)
+            repo.updateCoverDesign(id, original.coverSeed, 11, 2)
             val designed = repo.book(id)!!
-            check(designed.coverStyle == 4 && designed.coverPalette == 2)
+            check(designed.coverStyle == 11 && designed.coverPalette == 2)
             val archive = LibraryArchive(context, repo.db, repo.files)
             val buffer = ByteArrayOutputStream(); archive.write(buffer, id)
             check(archive.restore(buffer.toByteArray().inputStream()) == 1)
             val restored = repo.books(ShelfSort.ADDED).maxBy { it.id }
-            check(restored.id != id && restored.coverSeed == designed.coverSeed && restored.coverStyle == 4 && restored.coverPalette == 2)
+            check(restored.id != id && restored.coverSeed == designed.coverSeed && restored.coverStyle == 11 && restored.coverPalette == 2)
             val first = GeneratedCover.render(designed); val second = GeneratedCover.render(restored)
             check(first.sameAs(second)); first.recycle(); second.recycle()
             passed += "backup restore keeps artwork byte-identical despite new database id"
@@ -92,26 +92,30 @@ object GeneratedCoverChecks {
             val samples = listOf("山海集", "这是一部用于验证自动换行与文字缩放的超长中文书名：第一部与远方的山海", 
                 "A Journey Beyond the Quiet Mountains: Collected Stories", "رحلة إلى الجبال البعيدة", "星海🌙旅人", "")
             for ((sample, title) in samples.withIndex()) {
-                val sheet = Bitmap.createBitmap(630, 690, Bitmap.Config.ARGB_8888)
+                val sheet = Bitmap.createBitmap(630, 1380, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(sheet).apply { drawColor(Color.rgb(245, 242, 233)) }
-                repeat(6) { style ->
+                repeat(GeneratedCover.STYLE_COUNT) { style ->
                     val book = original.copy(title = title, coverStyle = style, coverPalette = 0)
                     val bitmap = GeneratedCover.render(book)
                     canvas.drawBitmap(bitmap, null, Rect((style % 3) * 210, (style / 3) * 345,
                         (style % 3 + 1) * 210, (style / 3) * 345 + 300), null)
                     val caption = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.DKGRAY; textSize = 17f; textAlign = Paint.Align.CENTER }
-                    canvas.drawText(listOf("古典典籍", "现代文学", "极简艺术", "幻想文学", "东方水墨", "复古藏书")[style],
+                    canvas.drawText(listOf("古典典籍", "现代文学", "极简艺术", "幻想文学", "东方水墨", "复古藏书",
+                        "月海书信", "竹影清风", "花笺拾光", "几何诗篇", "未来回廊", "雪原松影")[style],
                         (style % 3) * 210 + 105f, (style / 3) * 345 + 325f, caption)
                     val other = GeneratedCover.render(book)
                     check(bitmap.sameAs(other)); bitmap.recycle(); other.recycle()
                 }
                 save(sheet, "sample-$sample"); sheet.recycle()
             }
-            repeat(6) { style -> repeat(4) { palette ->
+            repeat(GeneratedCover.STYLE_COUNT) { style -> repeat(4) { palette ->
                 val b = original.copy(coverStyle = style, coverPalette = palette)
                 check(GeneratedCover.load(b) === GeneratedCover.load(b))
+                repo.updateCoverDesign(id, original.coverSeed, style, palette)
+                check(repo.book(id)!!.coverStyle == style)
             } }
-            passed += "six styles × four palettes render and cache; six title cases render deterministically"
+            check(GeneratedCover.style(original.copy(coverStyle = -1)) == Math.floorMod(original.coverSeed.hashCode(), 6))
+            passed += "twelve styles × four palettes render, persist and cache; legacy automatic identities remain unchanged"
 
             val cover = Bitmap.createBitmap(20, 30, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
             val bytes = ByteArrayOutputStream().also { cover.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
@@ -134,6 +138,9 @@ object GeneratedCoverChecks {
                     }
                     while (node != null && !node.isClickable) node = node.parent
                     if (node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) break
+                    nodes(runner.uiAutomation.rootInActiveWindow).lastOrNull {
+                        it.isVisibleToUser && it.isScrollable
+                    }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
                     check(SystemClock.elapsedRealtime() < deadline) { "Control missing: $label" }; Thread.sleep(150)
                 }
                 Thread.sleep(250)
@@ -154,10 +161,10 @@ object GeneratedCoverChecks {
                 check(repo.book(id)!!.coverStyle == before.coverStyle)
                 click(context.getString(R.string.action_more))
                 click(context.getString(R.string.cover_design))
-                click(context.getString(R.string.cover_style_vintage))
+                click(context.getString(R.string.cover_style_snow))
                 click(context.getString(R.string.action_save))
                 val deadline = SystemClock.elapsedRealtime() + 15000
-                while (repo.book(id)!!.coverStyle != 5) {
+                while (repo.book(id)!!.coverStyle != 11) {
                     check(SystemClock.elapsedRealtime() < deadline); Thread.sleep(100)
                 }
                 click(context.getString(R.string.action_more))
@@ -184,9 +191,12 @@ object GeneratedCoverChecks {
                     }
                 } }
                 Thread.sleep(1200)
-                click(context.getString(R.string.cover_style_vintage))
+                val chosenStyle = 6 + theme.ordinal % 6
+                click(context.getString(listOf(R.string.cover_style_sea, R.string.cover_style_bamboo,
+                    R.string.cover_style_floral, R.string.cover_style_geometry, R.string.cover_style_portal,
+                    R.string.cover_style_snow)[chosenStyle - 6]))
                 click(context.getString(R.string.action_save))
-                check(saved?.coverStyle == 5)
+                check(saved?.coverStyle == chosenStyle)
                 runner.waitForIdleSync()
                 val shot = runner.uiAutomation.takeScreenshot()!!; save(shot, "dialog-${theme.name}"); shot.recycle()
             }

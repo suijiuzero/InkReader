@@ -4,9 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,7 +22,9 @@ fun CoverDesignDialog(book: Book, onDismiss: () -> Unit, onSave: (Book) -> Unit)
     val p = LocalInkPalette.current
     var draft by remember(book.id) { mutableStateOf(book) }
     val styles = listOf(R.string.cover_style_classic, R.string.cover_style_modern,
-        R.string.cover_style_minimal, R.string.cover_style_cosmic, R.string.cover_style_ink, R.string.cover_style_vintage)
+        R.string.cover_style_minimal, R.string.cover_style_cosmic, R.string.cover_style_ink, R.string.cover_style_vintage,
+        R.string.cover_style_sea, R.string.cover_style_bamboo, R.string.cover_style_floral,
+        R.string.cover_style_geometry, R.string.cover_style_portal, R.string.cover_style_snow)
     InkDialogShell(onDismiss = onDismiss, title = stringResource(R.string.cover_design), buttons = {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             InkTextButton(stringResource(R.string.action_cancel), color = p.textSecondary, onClick = onDismiss)
@@ -60,10 +60,11 @@ fun CoverDesignDialog(book: Book, onDismiss: () -> Unit, onSave: (Book) -> Unit)
                 }
             }
             InkTextButton(stringResource(R.string.cover_shuffle)) {
-                val next = draft.copy(coverSeed = java.util.UUID.randomUUID().toString(), coverStyle = -1, coverPalette = -1)
+                val seed = java.util.UUID.randomUUID().toString()
+                val next = draft.copy(coverSeed = seed, coverStyle = com.inkreader.data.model.BookCoverDesign.initialStyle(seed), coverPalette = -1)
                 draft = if (GeneratedCover.style(next) == GeneratedCover.style(draft) &&
                     GeneratedCover.palette(next) == GeneratedCover.palette(draft))
-                    next.copy(coverStyle = (GeneratedCover.style(draft) + 1) % 6) else next
+                    next.copy(coverStyle = (GeneratedCover.style(draft) + 1) % GeneratedCover.STYLE_COUNT) else next
             }
         }
     }

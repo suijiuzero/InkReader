@@ -207,6 +207,7 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
     // ---------------- Book ----------------
 
     fun insertBook(b: Book): Long {
+        val seed = b.coverSeed.ifBlank { java.util.UUID.randomUUID().toString() }
         val cv = ContentValues().apply {
             put("title", b.title)
             put("author", b.author)
@@ -221,8 +222,9 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
             put("progress", b.progress.toDouble())
             put("cover_path", b.coverPath)
             put("group_id", b.groupId)
-            put("cover_seed", b.coverSeed.ifBlank { java.util.UUID.randomUUID().toString() })
-            put("cover_style", b.coverStyle)
+            put("cover_seed", seed)
+            put("cover_style", b.coverStyle.takeIf { it in 0 until com.inkreader.data.model.BookCoverDesign.STYLE_COUNT }
+                ?: com.inkreader.data.model.BookCoverDesign.initialStyle(seed))
             put("cover_palette", b.coverPalette)
         }
         return writableDatabase.insertOrThrow("books", null, cv)
@@ -235,7 +237,7 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
     }
 
     fun updateCoverDesign(id: Long, seed: String, style: Int, palette: Int) {
-        require(seed.isNotBlank() && seed.length <= 128 && style in -1..5 && palette in -1..3)
+        require(seed.isNotBlank() && seed.length <= 128 && style in -1 until com.inkreader.data.model.BookCoverDesign.STYLE_COUNT && palette in -1..3)
         val cv = ContentValues().apply {
             put("cover_seed", seed); put("cover_style", style); put("cover_palette", palette)
         }

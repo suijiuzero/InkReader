@@ -227,6 +227,32 @@ object ChapterSplitter {
         Regex("^\\s{0,6}[卷巻]\\s*[$KANJI_DIGITS]{1,10}\\s*(.{0,30})$")
     )
 
+    private val specialInitials = SPECIAL_WORDS.split('|').mapTo(HashSet()) { it.first().uppercaseChar().lowercaseChar() }
+    /** Only necessary first-character conditions of the existing anchored expressions. */
+    internal fun matchesHeadingPattern(pattern: Regex, text: String): Boolean {
+        val first = text.firstOrNull() ?: return pattern.matches(text)
+        // Keep whitespace handling inside the regex engine, including ICU's NEL.
+        if (first.isWhitespace() || first == '\u0085') return pattern.matches(text)
+        val folded = first.uppercaseChar().lowercaseChar()
+        val decimal = first in '0'..'9' || first in '０'..'９'
+        val number = decimal || first in KANJI_DIGITS
+        val possible = when (pattern) {
+            cnTitle, cnChapterTitle, cnChapOnlyTitle, cnSectionOnlyTitle -> first == '第' || number
+            cnLabeledTitle, cnLabeledTitleStrict, cnLabeledTitleChap, cnLabeledSectionTitle ->
+                first in 'a'..'z' || first in 'A'..'Z' || first in "正文免费收费公众订阅VIP上架"
+            cnBracketTitle, cnBracketTitleStrict, cnBracketTitleChap, cnBracketSectionTitle -> first in "（(【[〔"
+            enTitle, enChapOnlyTitle -> folded in "cepbv"
+            specialTitle -> folded in specialInitials || first in "（(【[「『〔"
+            upperTitle -> first in "第卷巻上中下前后後" || folded == 'v' || folded == 'b'
+            weak[0], weak[2] -> decimal
+            weak[1], weak[4] -> first == '（' || first == '('
+            weak[3] -> number
+            weak[5] -> first == '卷' || first == '巻'
+            else -> true // Custom expressions retain unrestricted matching.
+        }
+        return possible && pattern.matches(text)
+    }
+
     private const val SENT_END = "。！？；…”』」）) "
     private const val TITLE_FORBIDDEN_END = "。！？，；："
     private const val SENTENCE_PUNCT = "。！？；，、："
@@ -573,9 +599,14 @@ object ChapterSplitter {
         val skippedToc = leadingTocLines(lines, canonical, fenced)
         val hierarchy = if (options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE, SplitMode.NUMBERED))
             hierarchicalHeadings(lines, canonical, fenced, skippedToc, bodyLengths) else emptySet()
-        val natural = if (options.detectUnnumberedTitles && regionalCandidates.isEmpty() &&
+        val series = if (options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE) &&
+            regionalCandidates.asSequence().filter { isNumberedChapterTitle(lines[it]) }.take(2).count() < 2)
+            SeriesHeadings.find(lines, fenced, bodyLengths) else SeriesHeadings.Result()
+        val natural = if (options.detectUnnumberedTitles && regionalCandidates.isEmpty() && series.headings.isEmpty() &&
             options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE)) UnnumberedTitles.find(lines, fenced, options.reconstructedFirstTitle).toHashSet() else emptySet()
-        val regional = (regionalCandidates + natural + hierarchy).filterNot { it in skippedToc }.distinct().sorted()
+        val selectedStyle = if (series.headings.isEmpty()) regionalCandidates + natural + hierarchy
+            else series.headings + regionalCandidates.filter { isBookendTitle(lines[it]) }
+        val regional = selectedStyle.filterNot { it in skippedToc }.distinct().sorted()
         val suggestions = if (options.modelSuggestions && options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE))
             HeadingModel.suggest(lines, fenced, (regional + skippedToc).toHashSet()) else emptyList()
         if (regional.isEmpty() && options.forcedHeadingLines.isEmpty() && suggestions.isEmpty())
@@ -588,6 +619,8 @@ object ChapterSplitter {
                 score = 74, reasons = decision.reasons + HeadingReason.UNNUMBERED_TITLE)
             if (decision.line - 1 in hierarchy) scored[i] = decision.copy(
                 score = maxOf(74, decision.score), reasons = decision.reasons + HeadingReason.NUMBER_SEQUENCE, accepted = true)
+            if (decision.line - 1 in series.headings) scored[i] = decision.copy(
+                score = maxOf(86, decision.score), reasons = decision.reasons + HeadingReason.NUMBER_SEQUENCE, accepted = true)
         }
         val existing = scored.map { it.line - 1 }.toHashSet()
         suggestions.filterNot { it.index in existing }.forEach {
@@ -653,7 +686,7 @@ object ChapterSplitter {
             scored.filter { !it.accepted || it.score < 74 || HeadingReason.SEQUENCE_ALTERNATIVE in it.reasons ||
                 HeadingReason.UNNUMBERED_TITLE in it.reasons }.map { it.line - 1 }.toSet(),
             scored.filter { HeadingReason.MODEL_SUGGESTION in it.reasons }.map { it.line - 1 }.toSet(),
-            duplicates.omitted)
+            (duplicates.omitted + series.omitted).filterNotTo(HashSet()) { it in protected })
     }
 
     /** Prefer explicit part boundaries to character-count cuts inside an oversized chapter. */
@@ -966,7 +999,7 @@ object ChapterSplitter {
             else {
                 val text = canonical[i]
                 text.length in 1..240 && ((romanTitled.matches(text) && chapterOrderFromTitle(text) != null) ||
-                    (text.length <= 44 && (bareNumber.matches(text) || weak.any { it.matches(text) })))
+                    (text.length <= 44 && (bareNumber.matches(text) || weak.any { matchesHeadingPattern(it, text) })))
             }
         }
         var start = 0
@@ -1060,7 +1093,7 @@ object ChapterSplitter {
             val text = canonical[index]
             if (fenced[index] || text.length !in 1..96 || !mayBeHeading(text)) return@filter false
             val title = LeadingContents.entryTitle(text)
-            strong.any { it.matches(title) } || weak.any { it.matches(title) }
+            strong.any { matchesHeadingPattern(it, title) } || weak.any { matchesHeadingPattern(it, title) }
         }
         val kept = LeadingContents.withoutRepeatedEntries(lines, all).toHashSet()
         return all.filterNot { it in kept }.toSet()
@@ -1599,7 +1632,7 @@ object ChapterSplitter {
             // 标题行不应以句末标点结尾（那更像正文）
             if (TITLE_FORBIDDEN_END.indexOf(t.last()) >= 0) continue
             // 正文里引用某一章：「第一章里提到的…」「第三章的约定」，不是标题
-            if (patterns.none { it.matches(t) }) continue
+            if (patterns.none { matchesHeadingPattern(it, t) }) continue
             if (looksLikeChapterReference(t)) continue
 
             val prevBlank = i == 0 || lines[i - 1].isBlank()

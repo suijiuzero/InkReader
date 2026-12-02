@@ -71,6 +71,10 @@ class AuditInstrumentation : Instrumentation() {
                 SQLiteDatabase.openDatabase(getDatabasePath(name).path, factory, SQLiteDatabase.CREATE_IF_NECESSARY, errorHandler)
         }
         try {
+            if (auditArguments?.getString("seriesFormats") == "true") {
+                val report = runBlocking { SeriesFormatChecks.run(isolated, File(targetContext.cacheDir, "format-inputs")) }
+                results.putString("stream", report.toString(2)); finish(-1, results); return
+            }
             if (auditArguments?.getString("cacheLifecycle") == "true") {
                 val report = runBlocking { CacheLifecycleChecks.run(isolated, auditArguments?.getString("verifyCache") == "true") }
                 results.putString("stream", report.toString(2)); finish(-1, results); return
@@ -78,7 +82,9 @@ class AuditInstrumentation : Instrumentation() {
             if (auditArguments?.getString("realCorpus") == "true") {
                 val source = File(targetContext.cacheDir, "real-corpus")
                 val expected = File(source, "expected.json").takeIf { it.isFile }?.let { org.json.JSONObject(it.readText()) }
-                val report = runBlocking { RealCorpusImportChecks.run(isolated, source, expected, auditArguments?.getString("corpusBatch") == "true") }
+                val report = runBlocking { RealCorpusImportChecks.run(isolated, source, expected,
+                    auditArguments?.getString("corpusBatch") == "true", auditArguments?.getString("corpusCold") == "true",
+                    auditArguments?.getString("corpusProfile") == "true") }
                 results.putString("stream", report.toString(2)); finish(-1, results); return
             }
             if (auditArguments?.getString("importWriteRollback") == "true") {

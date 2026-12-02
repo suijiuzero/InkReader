@@ -12,6 +12,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import com.inkreader.data.model.Book
+import com.inkreader.data.model.BookCoverDesign
 
 /** Offline artwork. Fixed artwork coordinates keep typography independent of UI font scale.
  * The bounded bitmap cache is shared by shelf, groups, resume card and detail previews.
@@ -27,8 +28,8 @@ object GeneratedCover {
     private val hues = floatArrayOf(0f, 25f, 155f, 245f)
     fun key(book: Book) = Key(book.coverSeed, book.coverStyle, book.coverPalette,
         book.title.trim().take(512), book.author.trim().take(128))
-    fun style(book: Book): Int = book.coverStyle.takeIf { it in 0..5 }
-        ?: Math.floorMod(book.coverSeed.hashCode(), 6)
+    const val STYLE_COUNT = BookCoverDesign.STYLE_COUNT
+    fun style(book: Book): Int = BookCoverDesign.style(book.coverSeed, book.coverStyle)
     fun palette(book: Book): Int = book.coverPalette.takeIf { it in 0..3 }
         ?: Math.floorMod(book.coverSeed.hashCode() / 7, 4)
     fun verticalTitle(title: String): Boolean = title.length in 2..8 && title.all {
@@ -56,8 +57,10 @@ object GeneratedCover {
             hsv[0] = (hsv[0] + rotation) % 360f
             return Color.HSVToColor(hsv)
         }
-        val bg = tint(arrayOf("#4F604C", "#B5A18C", "#E2DFD4", "#34354D", "#DBDFD3", "#74484D")[style])
-        val fg = tint(arrayOf("#EEE5BF", "#342E2A", "#30342E", "#E3DAEE", "#34483F", "#EFDAA0")[style])
+        val bg = tint(arrayOf("#4F604C", "#B5A18C", "#E2DFD4", "#34354D", "#DBDFD3", "#74484D",
+            "#163E4E", "#E3E6D6", "#EFE0DC", "#D0A576", "#233A40", "#E0E6E9")[style])
+        val fg = tint(arrayOf("#EEE5BF", "#342E2A", "#30342E", "#E3DAEE", "#34483F", "#EFDAA0",
+            "#F2E4C7", "#3D5B48", "#6D465B", "#302F32", "#D6E2DA", "#3C5261")[style])
         fun rect(l: Float, t: Float, r: Float, b: Float, color: Int, alpha: Int = 255) {
             paint.color = color; paint.alpha = alpha; paint.style = Paint.Style.FILL
             c.drawRect(l, t, r, b, paint)
@@ -161,6 +164,96 @@ object GeneratedCover {
                 diamond(120f); diamond(465f)
                 text(title, 64f, 190f, 292, 205, 55f, 26f, 5, fg, center = true, serif = true, middle = true)
                 author(520f)
+            }
+            6 -> {
+                border(34f, fg, 65)
+                circle(315f, 95f, 30f, fg, 210)
+                repeat(7) { row ->
+                    val y = 365f + row * 26
+                    val wave = Path().apply { moveTo(26f, y)
+                        repeat(4) { n -> cubicTo(26f + n * 100 + 25, y - 15, 26f + n * 100 + 65, y + 15, 126f + n * 100, y) }
+                    }
+                    paint.color = fg; paint.alpha = 36 + row * 9; paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.8f
+                    c.drawPath(wave, paint)
+                }
+                text(title, 58f, 140f, 300, 210, 54f, 25f, 5, fg, serif = true, middle = true)
+                author(535f)
+            }
+            7 -> {
+                for ((x, lean) in listOf(73f to 35f, 110f to -18f)) {
+                    line(x, 590f, x + lean, 34f, fg, 95, 3f)
+                    repeat(6) { node ->
+                        val y = 100f + node * 79
+                        val stem = x + lean * (590 - y) / 556
+                        line(stem - 5, y, stem + 6, y, fg, 85, 2f)
+                        val sign = if (node % 2 == 0) 1f else -1f
+                        polygon(floatArrayOf(stem, y, stem + sign * 65, y - 37, stem + sign * 34, y - 4), fg, 65)
+                        polygon(floatArrayOf(stem + sign * 12, y - 7, stem + sign * 85, y + 13, stem + sign * 49, y + 15), fg, 42)
+                    }
+                }
+                circle(322f, 92f, 27f, tint("#B47C60"), 170)
+                if (verticalTitle(title)) vertical(245f, 145f, 330f, fg)
+                else text(title, 165f, 170f, 212, 290, 50f, 24f, 7, fg, serif = true, middle = true)
+                author(535f)
+            }
+            8 -> {
+                fun blossom(x: Float, y: Float, radius: Float) {
+                    repeat(8) { petal ->
+                        val angle = petal * Math.PI / 4
+                        circle(x + (kotlin.math.cos(angle) * radius * .7).toFloat(),
+                            y + (kotlin.math.sin(angle) * radius * .7).toFloat(), radius * .5f, fg, 60, true)
+                    }
+                    circle(x, y, radius * .15f, fg, 115)
+                }
+                blossom(340f, 93f, 62f); blossom(69f, 490f, 45f)
+                line(340f, 150f, 390f, 255f, fg, 50, 1.5f)
+                line(70f, 450f, 38f, 375f, fg, 50, 1.5f)
+                border(42f, fg, 55)
+                text(title, 65f, 205f, 290, 215, 55f, 25f, 5, fg, center = true, serif = true, middle = true)
+                author(535f)
+            }
+            9 -> {
+                rect(270f, 28f, 392f, 151f, fg, 215)
+                circle(274f, 151f, 61f, bg)
+                circle(273f, 150f, 35f, fg, 90)
+                repeat(5) { step ->
+                    rect(30f + step * 67, 470f - step * 31, 98f + step * 67, 600f, fg, 30 + step * 14)
+                }
+                line(54f, 114f, 190f, 114f, fg, 190, 4f)
+                text(title, 54f, 190f, 306, 215, 60f, 26f, 5, fg, middle = true)
+                if (book.author.isNotBlank()) text(key(book).author, 53f, 535f, 310, 35, 21f, 18f, 1, fg)
+            }
+            10 -> {
+                repeat(5) { arch ->
+                    val inset = 47f + arch * 22
+                    paint.color = fg; paint.alpha = 40 + arch * 21; paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.7f
+                    val radius = (WIDTH - inset * 2) / 2
+                    val portal = Path().apply { moveTo(inset, 475f); lineTo(inset, 183f)
+                        cubicTo(inset, 183 - radius * 1.33f, WIDTH - inset, 183 - radius * 1.33f, WIDTH - inset, 183f)
+                        lineTo(WIDTH - inset, 475f) }
+                    c.drawPath(portal, paint)
+                }
+                rect(40f, 245f, 380f, 440f, bg)
+                text(title, 65f, 260f, 290, 165, 52f, 25f, 4, fg, center = true, middle = true)
+                line(175f, 480f, 245f, 480f, fg, 180, 2.5f)
+                author(535f)
+            }
+            11 -> {
+                circle(323f, 105f, 32f, tint("#C5A174"), 150)
+                polygon(floatArrayOf(0f, 470f, 125f, 410f, 245f, 455f, 420f, 385f, 420f, 600f, 0f, 600f), fg, 22)
+                repeat(8) { tree ->
+                    val x = 20f + tree * 58
+                    val height = 80f + (tree * 41 % 95)
+                    val base = 535f + (tree % 3) * 17
+                    line(x, base - height, x, base + 22, fg, 90, 2f)
+                    repeat(4) { tier ->
+                        val y = base - height + tier * height / 4
+                        val spread = 13f + tier * 6
+                        polygon(floatArrayOf(x, y, x - spread, y + height * .38f, x + spread, y + height * .38f), fg, 65 + tree % 3 * 20)
+                    }
+                }
+                text(title, 60f, 170f, 300, 190, 55f, 25f, 5, fg, center = true, serif = true, middle = true)
+                author(550f)
             }
         }
         // A subtle book spine belongs only to generated artwork.
