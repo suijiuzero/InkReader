@@ -29,6 +29,24 @@ object RecognitionChecks {
             runner.sendStatus(0, Bundle().apply { putString("stream", row.toString() + "\n") })
         }
         try {
+            test("digit normalization preserves the original BMP and supplementary numeric conversions on Android") {
+                val raw = buildString {
+                    for (cp in 0..0xFFFF) append(cp.toChar())
+                    for (cp in 0x1D7CE..0x1D7FF) appendCodePoint(cp)
+                }
+                val normalized = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
+                val previous = buildString {
+                    var position = 0
+                    while (position < normalized.length) {
+                        val cp = normalized.codePointAt(position)
+                        val digit = if (cp > 127) Character.digit(cp, 10) else -1
+                        if (digit < 0) appendCodePoint(cp) else append(('0'.code + digit).toChar())
+                        position += Character.charCount(cp)
+                    }
+                }
+                check(HeadingNumbers.digits(raw) == previous)
+                JSONObject().put("bmpCodeUnits", 65536).put("supplementaryDigits", 50)
+            }
             test("existing 154-file multilingual corpus preserves previous recognition and all body blocks") {
                 val assets = runner.context.assets
                 val manifest = JSONArray(assets.open("txt-corpus/manifest.json").bufferedReader().use { it.readText() })

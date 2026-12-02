@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HeadingNumberNormalizationTest {
+    @Test fun digitNormalizationMatchesTheOriginalUnicodeConversionAcrossTheBmp() {
+        fun previous(raw: String): String {
+            val normalized = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
+            return buildString {
+                var position = 0
+                while (position < normalized.length) {
+                    val cp = normalized.codePointAt(position)
+                    val digit = if (cp > 127) Character.digit(cp, 10) else -1
+                    if (digit < 0) appendCodePoint(cp) else append(('0'.code + digit).toChar())
+                    position += Character.charCount(cp)
+                }
+            }
+        }
+        val bmp = buildString { for (cp in 0..0xFFFF) append(cp.toChar()) }
+        val supplementary = buildString { for (cp in 0x1D7CE..0x1D7FF) appendCodePoint(cp) }
+        for (source in listOf(bmp, supplementary, "第００１章 一二三四五六七八九十 与 ١٢٣４５６章节"))
+            assertEquals(previous(source), HeadingNumbers.digits(source))
+    }
     @Test fun internationalLabelsKeepTheirCanonicalNumbers() {
         val examples = listOf(
             "ＣＡＰＩＴＯＬＯ Ⅳ Test" to "Chapter IV Test",
@@ -23,6 +41,10 @@ class HeadingNumberNormalizationTest {
         examples.forEach { (source, expected) -> assertEquals(source, expected, HeadingNumbers.canonical(source)) }
     }
     @Test fun rangesAndWrappersRetainTheirExistingMeaning() {
+        for (empty in listOf("", "  ", "\u200E", "\u200F")) {
+            assertEquals("", HeadingNumbers.canonical(empty))
+            assertNull(HeadingNumbers.interval(empty))
+        }
         assertEquals("第1章 远行", HeadingNumbers.canonical("第００１－００３章 远行"))
         assertEquals("Chapter 4 Return", HeadingNumbers.canonical("Episode 4—6 Return"))
         assertEquals("【第1章】 远行", HeadingNumbers.canonical("【第００１－００３章】 远行"))

@@ -366,6 +366,11 @@ object ChapterSplitter {
     fun extractVolumeTitle(line: String, sourceName: String = ""): String? {
         val raw = line.trim()
         if (raw.isEmpty()) return null
+        // Necessary starts of upperTitle, plus every supported wrapper/decoration.
+        // Other non-CJK Unicode initials still reach compatibility normalization.
+        val first = raw.first()
+        if (first !in "第卷巻上中下前后後vVbB（(【[「『〔★☆◆◇※" && !first.isWhitespace() && first != '\u0085' &&
+            (first.code <= 127 || first in '\u4E00'..'\u9FFF')) return null
         if (!mayBeHeading(raw)) return null
         val t = headingText(raw)
         // EPUB spine files are chapters. An act label alone does not establish a parent volume.
@@ -866,6 +871,8 @@ object ChapterSplitter {
     /** A cheap superset of built-in title starts. Custom prefixes bypass this gate. */
     internal fun mayBeHeading(text: String): Boolean {
         val first = text.firstOrNull() ?: return false
+        // These dialogue quotes survive NFKC and are not supported heading wrappers.
+        if (first in "\"'“”‘’") return false
         if (first in headingInitials || first.isDigit()) return true
         // Compatibility numbers/letters and non-CJK scripts still reach NFKC (e.g. ①, Ⅳ, full-width Chapter).
         if (first.code > 127 && first !in '\u4E00'..'\u9FFF') return true

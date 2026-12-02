@@ -5,10 +5,13 @@ import java.text.Normalizer
 /** Recognition-only transforms. The source title and body are never rewritten. */
 object HeadingNumbers {
     data class Interval(val first: Int, val last: Int)
-    private val wrappers = mapOf('〔' to '〕', '【' to '】', '[' to ']', '(' to ')', '（' to '）')
     private fun wrapped(raw: String): Pair<String, String>? {
         val text = raw.trim()
-        val close = wrappers[text.firstOrNull()] ?: return null
+        if (text.isEmpty()) return null
+        val close = when (text[0]) {
+            '〔' -> '〕'; '【' -> '】'; '[' -> ']'; '(' -> ')'; '（' -> '）'
+            else -> return null
+        }
         val end = text.indexOf(close, 1)
         return if (end > 1) text.substring(1, end) to text.substring(end) else null
     }
@@ -20,12 +23,15 @@ object HeadingNumbers {
 
     // The expressions are anchored. Reject impossible initial characters before
     // creating Android ICU matchers for every ordinary Chinese paragraph.
-    private fun range(text: String): MatchResult? = when (text.firstOrNull()) {
-        '第', in '0'..'9' -> cnRange.find(text)
-        'c', 'C', 'e', 'E' -> enRange.find(text)
-        else -> null
+    private fun range(text: String): MatchResult? {
+        if (text.isEmpty()) return null
+        return when (text[0]) {
+            '第', in '0'..'9' -> cnRange.find(text)
+            'c', 'C', 'e', 'E' -> enRange.find(text)
+            else -> null
+        }
     }
-    private fun westernStart(text: String): Boolean = when (text.firstOrNull()?.lowercaseChar()) {
+    private fun westernStart(text: String): Boolean = text.isNotEmpty() && when (text[0].lowercaseChar()) {
         'c', 'k', 'г', 'р', 'r', 'b', 'ا', 'أ', 'अ', 'บ' -> true
         else -> false
     }
@@ -39,7 +45,9 @@ object HeadingNumbers {
             val cp = normalized.codePointAt(i)
             val next = i + Character.charCount(cp)
             // ASCII digits already have their final representation after NFKC.
-            val digit = if (cp > 127) Character.digit(cp, 10) else -1
+            // Unified CJK ideographs are not decimal digits; avoid an ICU lookup
+            // for every ordinary character in Chinese candidate paragraphs.
+            val digit = if (cp > 127 && cp !in 0x4E00..0x9FFF) Character.digit(cp, 10) else -1
             if (digit >= 0) {
                 val buffer = result ?: StringBuilder(normalized.length).also { result = it }
                 buffer.append(normalized, copiedUntil, i)
@@ -67,9 +75,11 @@ object HeadingNumbers {
             }
             if (number != null) text = text.replaceRange(match.range, "Chapter $number")
         }
-        val first = text.firstOrNull()
-        if (first == '제' || first != null && (first in '0'..'9' || first.isWhitespace() || first == '\u0085'))
-            korean.find(text)?.let { text = text.replaceRange(it.range, "Chapter ${it.groupValues[1]}") }
+        if (text.isNotEmpty()) {
+            val first = text[0]
+            if (first == '제' || first in '0'..'9' || first.isWhitespace() || first == '\u0085')
+                korean.find(text)?.let { text = text.replaceRange(it.range, "Chapter ${it.groupValues[1]}") }
+        }
         return text
     }
 
