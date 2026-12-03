@@ -697,10 +697,9 @@ fun ReaderScreen(
                                 val next = session.chapterIndex + 1
                                 if (next <= session.chapters.lastIndex) session.loadChapter(next, 0)
                             },
-                            onSeekChapter = { idx ->
-                                // 跳到某一章：整章从头开始排（和目录里点章节同一条路径）
-                                if (idx != session.chapterIndex) session.loadChapter(idx, 0)
-                            },
+                            seekMap = session.pageSeekMap,
+                            seekFraction = session.pageSeekFraction,
+                            onSeekPage = session::seekToPage,
                             onToc = { showTheme = false; showToc = true },
                             onTheme = { showTheme = !showTheme },
                             onSettings = { showTheme = false; showSettings = true },
@@ -962,7 +961,9 @@ private fun PagedBody(
 
     // 切章时重建 pager：initialPage 直接落在当前页槽上，
     // 而该槽正是用户刚刚滑进来的那一页，所以视觉上完全接得住。
-    key(session.chapterIndex) {
+    key(session.chapterIndex, session.pageSeekRevision) {
+        val pagerChapter = session.chapterIndex
+        val seekRevision = session.pageSeekRevision
         val pagerState = rememberPagerState(
             initialPage = session.currentEntryIndex,
             pageCount = { session.pagerEntries.size }
@@ -971,7 +972,7 @@ private fun PagedBody(
         // 滑到本章页 = 普通翻页；滑到邻章衔接页 = 直接进下一章 / 回上一章末尾
         LaunchedEffect(pagerState) {
             snapshotFlow { pagerState.settledPage }.distinctUntilChanged().collect {
-                session.onPagerSettled(it)
+                if (session.chapterIndex == pagerChapter && session.pageSeekRevision == seekRevision) session.onPagerSettled(it)
             }
         }
 
@@ -1656,8 +1657,11 @@ private fun ScrollingBody(
         if (manuallyDragging && session.jumpRequest != null) session.consumeJumpRequest()
     }
 
-    if (flow.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    if (flow.isEmpty() || session.blocks.isEmpty()) {
+        LaunchedEffect(session.chapterIndex, session.jumpRequest) { session.consumeJumpRequest() }
+        Box(Modifier.fillMaxSize().pointerInput(onTap) {
+            detectTapGestures(onTap = { onTap(it.x) })
+        }, contentAlignment = Alignment.Center) {
             Text(stringResource(R.string.reader_empty_chapter), style = InkType.Caption, color = p.textFaint)
         }
         return
@@ -1694,7 +1698,7 @@ private fun ScrollingBody(
                 listState.isScrollInProgress
             )
         }.distinctUntilChanged().collect { (first, last, scrolling) ->
-            if (scrolling || first < 0 || last < 0) return@collect
+            if (scrolling || first < 0 || last < 0 || session.jumpRequest != null || session.changingChapter) return@collect
             val arr = session.flowBlocks
             if (first >= session.flowCurrentEnd && first < arr.size) {
                 val item = arr[first]
@@ -1712,17 +1716,26 @@ private fun ScrollingBody(
 
     // 等布局结果可用后，把目标字符所在行对齐到视口，而非只跳到段首。
     val request = session.jumpRequest
-    val requestBlock = request?.let { req -> session.blocks.lastOrNull { it.start <= req } }
-    val requestKey = requestBlock?.let { session.chapterIndex to it.start }
+    val requestChapter = session.chapterIndex
+    val requestBlocks = session.blocks
+    val requestStart = session.flowCurrentStart
+    val requestBlock = request?.let { req -> requestBlocks.lastOrNull { it.start <= req } }
+    val requestKey = requestBlock?.let { requestChapter to it.start }
     val requestLayout = layouts[requestKey]
     val requestTop = textTops[requestKey]
-    LaunchedEffect(request, session.chapterIndex, flow.size, requestLayout, requestTop) {
+    LaunchedEffect(request, requestChapter, flow, requestBlocks, requestLayout, requestTop) {
         val req = request ?: return@LaunchedEffect
+        fun current() = session.chapterIndex == requestChapter && session.blocks === requestBlocks &&
+            session.flowBlocks === flow && session.jumpRequest == req
+        if (!current()) return@LaunchedEffect
         val block = requestBlock ?: run { session.consumeJumpRequest(); return@LaunchedEffect }
-        val local = session.blocks.indexOf(block)
-        val target = session.flowCurrentStart + local
+        val local = requestBlocks.indexOf(block)
+        val target = requestStart + local
+        if (local < 0 || flow.getOrNull(target)?.let { it.chapterIndex == requestChapter && it.block == block } != true) return@LaunchedEffect
         if (block.kind == RichKind.IMAGE) {
-            listState.scrollToItem(target); session.consumeJumpRequest(); return@LaunchedEffect
+            listState.scrollToItem(target)
+            if (current()) session.consumeJumpRequest()
+            return@LaunchedEffect
         }
         if (requestLayout == null || requestTop == null) {
             listState.scrollToItem(target)
@@ -1730,7 +1743,7 @@ private fun ScrollingBody(
             val offset = (req - block.start).coerceIn(0, block.text.length)
             val line = requestLayout.getLineForOffset(offset)
             listState.scrollToItem(target, (requestTop + requestLayout.getLineTop(line)).toInt().coerceAtLeast(0))
-            session.consumeJumpRequest()
+            if (current()) session.consumeJumpRequest()
         }
     }
     LaunchedEffect(flow) {

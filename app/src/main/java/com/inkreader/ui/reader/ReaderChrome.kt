@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +43,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,7 +63,6 @@ import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.theme.HighlightColors
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
-import kotlin.math.roundToInt
 
 private val BarShape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
 private val BarShapeTop = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
@@ -132,7 +138,9 @@ fun ReaderBottomBar(
     chapterTitleOf: (Int) -> String,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
-    onSeekChapter: (Int) -> Unit,
+    seekMap: BookPageSeekMap,
+    seekFraction: Float,
+    onSeekPage: (BookPageTarget) -> Unit,
     onToc: () -> Unit,
     onTheme: () -> Unit,
     onSettings: () -> Unit,
@@ -165,13 +173,15 @@ fun ReaderBottomBar(
                 onClick = onAutoTurnSettings, size = 18
             )
         }
-        ChapterScrubber(
+        BookPageScrubber(
             chapterIndex = chapterIndex,
             chapterCount = chapterCount,
             titleOf = chapterTitleOf,
             onPrev = onPrevChapter,
             onNext = onNextChapter,
-            onSeek = onSeekChapter
+            seekMap = seekMap,
+            seekFraction = seekFraction,
+            onSeek = onSeekPage
         )
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.divider))
@@ -189,106 +199,105 @@ fun ReaderBottomBar(
 }
 
 @Composable
-private fun ChapterScrubber(
+private fun BookPageScrubber(
     chapterIndex: Int,
     chapterCount: Int,
     titleOf: (Int) -> String,
     onPrev: () -> Unit,
     onNext: () -> Unit,
-    onSeek: (Int) -> Unit
+    seekMap: BookPageSeekMap,
+    seekFraction: Float,
+    onSeek: (BookPageTarget) -> Unit
 ) {
     val p = LocalInkPalette.current
-    val density = LocalDensity.current
+    val knobR = with(LocalDensity.current) { 6.dp.toPx() }
     var trackWidth by remember { mutableFloatStateOf(0f) }
-    var dragChapter by remember { mutableStateOf<Int?>(null) }
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+    var dragMap by remember { mutableStateOf<BookPageSeekMap?>(null) }
+    val latestMap by rememberUpdatedState(seekMap)
+    val latestSeek by rememberUpdatedState(onSeek)
+    val fraction = dragFraction ?: seekFraction
+    val map = dragMap ?: seekMap
+    val target = map.targetAt(fraction)
+    val pageCount = target?.let { map.pagesInChapter(it.chapterIndex) }
+    val preview = if (target == null) "" else if (pageCount != null) stringResource(
+        R.string.reader_page_preview, target.chapterIndex + 1, (target.pageIndex ?: 0) + 1,
+        pageCount, titleOf(target.chapterIndex)
+    ) else stringResource(R.string.reader_pages_pending, target.chapterIndex + 1, titleOf(target.chapterIndex))
+    val progressLabel = stringResource(R.string.reader_book_page_progress)
 
-    val safeCount = chapterCount.coerceAtLeast(1)
-    val shownIndex = dragChapter ?: chapterIndex
-    val fraction = if (safeCount <= 1) 0f else shownIndex.toFloat() / (safeCount - 1)
-
-    fun chapterAt(x: Float): Int {
-        if (trackWidth <= 0f || safeCount <= 1) return chapterIndex
-        val f = (x / trackWidth).coerceIn(0f, 1f)
-        return (f * (safeCount - 1)).roundToInt().coerceIn(0, safeCount - 1)
-    }
+    fun fractionAt(x: Float): Float = ((x - knobR) / (trackWidth - 2 * knobR).coerceAtLeast(1f)).coerceIn(0f, 1f)
 
     Column(Modifier.fillMaxWidth()) {
-        AnimatedVisibility(visible = dragChapter != null) {
+        AnimatedVisibility(visible = dragFraction != null) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 horizontalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = stringResource(R.string.reader_chapter_preview, shownIndex + 1, titleOf(shownIndex)),
+                    text = preview,
                     fontFamily = FontFamily.SansSerif,
                     fontSize = 11.5.sp,
                     color = p.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(p.surfaceHigh)
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(p.surfaceHigh)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
         }
-
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ChapterStepButton(stringResource(R.string.reader_prev_chapter), enabled = chapterIndex > 0, onClick = onPrev)
             Box(
-                Modifier
-                    .weight(1f)
-                    .height(34.dp)
+                Modifier.weight(1f).height(34.dp)
                     .onSizeChanged { trackWidth = it.width.toFloat() }
-                    .pointerInput(safeCount, chapterIndex) {
+                    .semantics {
+                        contentDescription = progressLabel
+                        stateDescription = preview
+                        progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                        setProgress { value ->
+                            val requested = if (value.isFinite()) latestMap.targetAt(value) else null
+                            if (requested != null) latestSeek(requested)
+                            requested != null
+                        }
+                    }
+                    .pointerInput(chapterCount, chapterIndex, knobR) {
                         awaitEachGesture {
                             val down = awaitFirstDown()
                             down.consume()
-                            dragChapter = chapterAt(down.position.x)
-                            drag(down.id) { change ->
-                                change.consume()
-                                dragChapter = chapterAt(change.position.x)
+                            // Counts may finish while a finger is down; keep that gesture's map stable.
+                            val gestureMap = latestMap
+                            dragMap = gestureMap
+                            dragFraction = fractionAt(down.position.x)
+                            try {
+                                val completed = drag(down.id) { change ->
+                                    change.consume()
+                                    dragFraction = fractionAt(change.position.x)
+                                }
+                                if (completed) gestureMap.targetAt(dragFraction ?: 0f)?.let(latestSeek)
+                            } finally {
+                                dragFraction = null
+                                dragMap = null
                             }
-                            val target = dragChapter
-                            dragChapter = null
-                            if (target != null && target != chapterIndex) onSeek(target)
                         }
                     },
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(Modifier.fillMaxWidth().height(34.dp)) {
                     val cy = size.height / 2f
-                    val knobR = with(density) { 6.dp.toPx() }
-                    val barH = with(density) { 3.dp.toPx() }
+                    val barH = 3.dp.toPx()
                     val startX = knobR
-                    val endX = size.width - knobR
-                    val usable = (endX - startX).coerceAtLeast(1f)
-                    drawLine(
-                        color = p.divider,
-                        start = Offset(startX, cy),
-                        end = Offset(endX, cy),
-                        strokeWidth = barH,
-                        cap = StrokeCap.Round
-                    )
-                    val x = startX + usable * fraction
-                    drawLine(
-                        color = p.accent,
-                        start = Offset(startX, cy),
-                        end = Offset(x, cy),
-                        strokeWidth = barH,
-                        cap = StrokeCap.Round
-                    )
-                    drawCircle(
-                        color = p.accent,
-                        radius = if (dragChapter != null) knobR * 1.5f else knobR,
-                        center = Offset(x, cy)
-                    )
+                    val endX = (size.width - knobR).coerceAtLeast(startX)
+                    val x = startX + (endX - startX) * fraction
+                    drawLine(p.divider, Offset(startX, cy), Offset(endX, cy), barH, StrokeCap.Round)
+                    drawLine(p.accent, Offset(startX, cy), Offset(x, cy), barH, StrokeCap.Round)
+                    drawCircle(p.accent, if (dragFraction != null) knobR * 1.5f else knobR, Offset(x, cy))
                 }
             }
-            ChapterStepButton(stringResource(R.string.reader_next_chapter), enabled = chapterIndex < safeCount - 1, onClick = onNext)
+            ChapterStepButton(stringResource(R.string.reader_next_chapter), enabled = chapterIndex < chapterCount - 1, onClick = onNext)
         }
     }
 }

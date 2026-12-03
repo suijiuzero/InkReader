@@ -5,7 +5,6 @@
     <string name="reader_chapter_manage">章节管理</string>
     <string name="reader_theme">主题</string>
     <string name="reader_read_aloud">朗读</string>
-    <string name="reader_chapter_preview">第 %1$d 章 · %2$s</string>
     <string name="reader_prev_chapter">上一章</string>
     <string name="reader_next_chapter">下一章</string>
     <string name="reader_selected">已选中</string>
@@ -49,4 +48,7 @@
     <string name="reader_auto_turn_minutes">%1$d 分钟</string>
     <string name="reader_battery_level">电量 %1$d%%</string>
     <string name="reader_battery_unknown">电量未知</string>
+    <string name="reader_book_page_progress">整本书阅读进度，按页定位</string>
+    <string name="reader_page_preview">第 %1$d 章 · 第 %2$d/%3$d 页 · %4$s</string>
+    <string name="reader_pages_pending">第 %1$d 章 · %2$s · 全书页码计算中</string>
 </resources>

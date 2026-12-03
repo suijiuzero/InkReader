@@ -88,10 +88,14 @@ object NavigationChecks {
             repeat(times) {
                 // The shelf also has horizontal filter chips. Scroll the vertical
                 // page rather than whichever scrollable node appears first.
-                val target = visible().firstOrNull { it.isScrollable && it.actionList.any { action ->
-                    action.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
-                } } ?: error("No vertically scrollable page")
-                check(target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) { "Page did not scroll" }
+                var target: AccessibilityNodeInfo? = null
+                await("No vertically scrollable page") {
+                    target = visible().firstOrNull { it.isScrollable && it.actionList.any { action ->
+                        action.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+                    } }
+                    target != null
+                }
+                check(target!!.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) { "Page did not scroll" }
                 settle()
             }
         }

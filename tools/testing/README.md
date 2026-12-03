@@ -152,3 +152,8 @@ recognition 组新增完整备份往返、路径/校验和/错误设置拒绝、
 ## 1.14.1 复审反例
 
 `AuditFollowupChecks` 加入较早源失败后的合并／追加顺序、重分章／手工拆章跨界批注、空章节书签进度、仅剩 AtomicFile 备份的读取与导出、已有空书失败追加、结束任务等待活动导入，以及无效重排参数。先在旧主包上跑出 5 个失败，再修复；最终 recognition 每轮 29 项，其余组数量不变。200 JVM、两轮全套 228 安卓检查结果与真实选择器重试流程见 [1.14.1复审记录](../../docs/1.14.1-复审修复与验证.md)。界面辅助输出默认改为 `app/build/audit/emulator-1.14.1/`。
+
+
+## 整书页级进度条
+
+安装对应 debug 与 androidTest 包后，在专用 `emulator-5554` 运行 `adb -s emulator-5554 shell am instrument -w -r -e readerPageSeek true com.inkreader.test/com.inkreader.AuditInstrumentation`。检查使用独立临时书库和合成文本，核对实际分页、跨章与章内跳转、连续请求、未完成计数、空章、单章书、进度保存、五套主题与四种动画，并注入触摸事件检查预览／释放／取消。过程不会访问手机书架；结果的 `failed` 必须为 0，不能只检查进程退出码。

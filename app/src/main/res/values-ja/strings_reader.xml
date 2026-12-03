@@ -5,7 +5,6 @@
     <string name="reader_chapter_manage">章の管理</string>
     <string name="reader_theme">テーマ</string>
     <string name="reader_read_aloud">読み上げ</string>
-    <string name="reader_chapter_preview">第%1$d章 · %2$s</string>
     <string name="reader_prev_chapter">前の章</string>
     <string name="reader_next_chapter">次の章</string>
     <string name="reader_selected">選択中</string>
@@ -49,4 +48,7 @@
     <string name="reader_auto_turn_minutes">%1$d 分</string>
     <string name="reader_battery_level">バッテリー残量 %1$d%%</string>
     <string name="reader_battery_unknown">バッテリー残量不明</string>
+    <string name="reader_book_page_progress">本全体の読書進捗、ページ単位</string>
+    <string name="reader_page_preview">第%1$d章 · %2$d/%3$dページ · %4$s</string>
+    <string name="reader_pages_pending">第%1$d章 · %2$s · 総ページ数を計算中</string>
 </resources>

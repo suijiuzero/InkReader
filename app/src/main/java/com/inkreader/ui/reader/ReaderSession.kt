@@ -186,6 +186,9 @@ class ReaderSession(
     private var pendingDensity: Density? = null
     private var pendingDirection = androidx.compose.ui.unit.LayoutDirection.Ltr
     private var pendingOffset: Int? = null
+    private var pendingPageSeek: BookPageTarget? = null
+    var pageSeekRevision by mutableIntStateOf(0)
+        private set
     private var paginationJob: Job? = null
     private var paginationSerial = 0L
     private var workerMeasurerFactory: (() -> TextMeasurer)? = null
@@ -215,6 +218,28 @@ class ReaderSession(
     private var pageCountJob: kotlinx.coroutines.Job? = null
     private val pageCountCache = com.inkreader.data.repo.PageCountCache(java.io.File(container.appContext.cacheDir, "page-counts"))
 
+    private var seekMapChapters: List<Chapter>? = null
+    private var seekMapPrefix: IntArray? = null
+    private var seekMapSinglePages = -1
+    private var cachedSeekMap = BookPageSeekMap.create(emptyList())
+
+    val pageSeekMap: BookPageSeekMap
+        get() {
+            val prefix = pagesBefore
+            val single = if (chapters.size == 1 && !changingChapter && paginationJob?.isActive != true) pages.size else 0
+            if (seekMapChapters !== chapters || seekMapPrefix !== prefix || seekMapSinglePages != single) {
+                cachedSeekMap = BookPageSeekMap.create(chapters.map { it.charCount },
+                    prefix ?: if (single > 0) intArrayOf(0, single) else null)
+                seekMapChapters = chapters; seekMapPrefix = prefix; seekMapSinglePages = single
+            }
+            return cachedSeekMap
+        }
+
+    val pageSeekFraction: Float
+        get() = pageSeekMap.fractionOf(chapterIndex,
+            if (prefs.pageMode == PageMode.SCROLL) Paginator.pageForOffset(pages, scrollOffset) else pageIndex,
+            if (chapterText.isEmpty()) 0f else currentOffset().toFloat() / chapterText.length)
+
     /**
      * 当前页在全书的页码（从 1 开始）。还没统计出来时返回 -1。
      * 注意用的是「每章页数前缀和」，所以翻到第 3 章第 2 页时是 前两章页数 + 2。
@@ -224,7 +249,8 @@ class ReaderSession(
             val pre = pagesBefore ?: return -1
             if (chapterIndex !in pre.indices - 1) return -1
             val base = pre.getOrElse(chapterIndex) { return -1 }
-            return base + pageIndex + 1
+            val localPage = if (prefs.pageMode == PageMode.SCROLL) Paginator.pageForOffset(pages, scrollOffset) else pageIndex
+            return base + localPage + 1
         }
 
     /**
@@ -364,10 +390,12 @@ class ReaderSession(
         index: Int,
         offset: Int = 0,
         andPaginate: Boolean = true,
-        discardOldCache: Boolean = false
+        discardOldCache: Boolean = false,
+        pageTarget: BookPageTarget? = null
     ) {
         val chs = chapters
         if (chs.isEmpty() || index !in chs.indices) return
+        pendingPageSeek = pageTarget
         pageTurn = null
         chapterLoadJob?.cancel()
         paginationJob?.cancel()
@@ -412,6 +440,12 @@ class ReaderSession(
                     pages = cached.pages
                     pageIndex = Paginator.pageForOffset(cached.pages, offset.coerceIn(0, text.length))
                         .coerceIn(0, cached.pages.lastIndex)
+                    pendingPageSeek?.let { target ->
+                        pageIndex = target.resolvePage(pages.size)
+                        scrollOffset = pages[pageIndex].startOffset
+                        jumpRequest = scrollOffset
+                        pendingPageSeek = null
+                    }
                     pendingOffset = null
                 } else if (andPaginate) {
                     repaginate(keepOffset = offset.coerceAtLeast(0))
@@ -474,11 +508,14 @@ class ReaderSession(
             pages = result
             // A completed measurement must not rewind a scroll that the user has
             // already started after the initial restore was consumed/cancelled.
-            val restoredOffset = if (prefs.pageMode == PageMode.SCROLL && jumpRequest == null) scrollOffset
+            val target = pendingPageSeek?.takeIf { it.chapterIndex == chapterIndex }
+            val restoredOffset = if (target != null) result.getOrNull(target.resolvePage(result.size))?.startOffset ?: 0
+                else if (prefs.pageMode == PageMode.SCROLL && jumpRequest == null) scrollOffset
                 else pendingOffset ?: keepOffset
             pageIndex = Paginator.pageForOffset(result, restoredOffset)
                 .coerceIn(0, (result.size - 1).coerceAtLeast(0))
             pendingOffset = null
+            if (target != null) pendingPageSeek = null
             if (prefs.pageMode == PageMode.SCROLL) {
                 scrollOffset = restoredOffset
                 jumpRequest = restoredOffset
@@ -802,6 +839,7 @@ class ReaderSession(
      * 所以视觉上「下一章正文直接滑进来」，没有跳转感。
      */
     fun onPagerSettled(entryIndex: Int) {
+        if (changingChapter || pendingPageSeek != null) return
         if (pages.isEmpty()) return
         val e = pagerEntries.getOrNull(entryIndex) ?: return
         if (e.isCurrentChapter) {
@@ -817,6 +855,7 @@ class ReaderSession(
      * 滚动模式：视口已经整体越过当前章，直接切到邻章并保持阅读位置。
      */
     fun onFlowCrossed(targetChapter: Int, anchorOffset: Int) {
+        if (changingChapter || pendingPageSeek != null || jumpRequest != null) return
         if (targetChapter == chapterIndex) return
         if (targetChapter !in chapters.indices) return
         loadChapter(targetChapter, anchorOffset)
@@ -852,8 +891,24 @@ class ReaderSession(
     fun nextChapter() = gotoChapter(chapterIndex + 1)
     fun prevChapter() = gotoChapter(chapterIndex - 1)
 
+    /** Previewing is metadata only; the released target paginates at most the selected chapter. */
+    fun seekToPage(target: BookPageTarget) {
+        if (target.chapterIndex !in chapters.indices) return
+        pageSeekRevision++
+        pageTurn = null
+        if (target.chapterIndex == chapterIndex && chapterLoadJob?.isActive != true) {
+            if (paginationJob?.isActive != true && pages.isNotEmpty()) {
+                jumpToOffset(pages[target.resolvePage(pages.size)].startOffset)
+            } else {
+                pendingPageSeek = target
+                repaginate()
+            }
+        } else loadChapter(target.chapterIndex, pageTarget = target)
+    }
+
     fun jumpToOffset(offset: Int) {
         if (offset < 0) return
+        pendingPageSeek = null
         if (prefs.pageMode == PageMode.SCROLL) {
             scrollOffset = offset
             jumpRequest = offset
@@ -871,6 +926,7 @@ class ReaderSession(
     }
 
     fun updateScrollOffset(offset: Int) {
+        if (jumpRequest == null && offset != scrollOffset) pendingPageSeek = null
         scrollOffset = offset
     }
 
@@ -935,7 +991,7 @@ class ReaderSession(
     }
 
     fun saveProgress() {
-        if (book == null || chapters.isEmpty()) return
+        if (book == null || chapters.isEmpty() || pendingPageSeek != null) return
         val position = ProgressPosition(chapterIndex, currentOffset(), bookProgress())
         val token = repo.newProgressToken(bookId)
         progressWriter.submit(ProgressRequest(position, token))
