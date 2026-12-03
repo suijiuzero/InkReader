@@ -79,6 +79,10 @@ class AuditInstrumentation : Instrumentation() {
             finish(if (cleaned) code else 0, data)
         }
         try {
+            if (auditArguments?.getString("zeroHeadings") == "true") {
+                val report = runBlocking { ZeroChapterImportChecks.run(isolated) }
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
+            }
             if (auditArguments?.getString("readerPageSeek") == "true") {
                 val report = ReaderPageSeekChecks.run(this, isolated)
                 results.putString("stream", report.toString(2)); finishAudit(if (report.getInt("failed") == 0) -1 else 0, results); return

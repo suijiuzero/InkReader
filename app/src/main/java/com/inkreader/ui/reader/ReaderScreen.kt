@@ -215,6 +215,7 @@ fun ReaderScreen(
 
     // 仿真折页的翻页状态。放在这一层是为了让「点击左右边缘」和「音量键」也能直接驱动它
     val curlState = rememberCurlState()
+    LaunchedEffect(session.navigationRevision) { curlState.cancel() }
 
     /**
      * 翻一页的统一入口：「覆盖 / 仿真」交给 [curlState] 做动画，其余模式仍走原本的平移 / 无动画。
@@ -224,6 +225,10 @@ fun ReaderScreen(
         val layered = session.prefs.pageMode == PageMode.PAGE &&
             session.prefs.pageAnimation.isLayeredFlip
         if (session.prefs.pageMode == PageMode.SCROLL) {
+            if (session.blocks.isEmpty()) {
+                if (delta > 0) session.nextChapter() else if (delta < 0) session.prevChapter()
+                return
+            }
             if (scrollState.isScrollInProgress) return
             if (delta > 0 && !scrollState.canScrollForward) {
                 session.nextChapter()
@@ -352,7 +357,7 @@ fun ReaderScreen(
     LaunchedEffect(tts.sentenceStart, tts.chapterIndex, tts.active) {
         if (!tts.active || tts.bookId != bookId) return@LaunchedEffect
         if (tts.chapterIndex != session.chapterIndex) {
-            session.loadChapter(tts.chapterIndex, tts.sentenceStart.coerceAtLeast(0))
+            session.gotoChapter(tts.chapterIndex, tts.sentenceStart.coerceAtLeast(0))
         } else {
             session.followTts(tts.sentenceStart)
         }
@@ -691,11 +696,11 @@ fun ReaderScreen(
                             onPrevChapter = {
                                 // 是「跳章节」不是「翻一页」：直接到上一章开头
                                 val prev = session.chapterIndex - 1
-                                if (prev >= 0) session.loadChapter(prev, 0)
+                                if (prev >= 0) session.gotoChapter(prev, 0)
                             },
                             onNextChapter = {
                                 val next = session.chapterIndex + 1
-                                if (next <= session.chapters.lastIndex) session.loadChapter(next, 0)
+                                if (next <= session.chapters.lastIndex) session.gotoChapter(next, 0)
                             },
                             seekMap = session.pageSeekMap,
                             seekFraction = session.pageSeekFraction,
@@ -961,9 +966,11 @@ private fun PagedBody(
 
     // 切章时重建 pager：initialPage 直接落在当前页槽上，
     // 而该槽正是用户刚刚滑进来的那一页，所以视觉上完全接得住。
-    key(session.chapterIndex, session.pageSeekRevision) {
+    val measuredPages = session.pages
+    val pageLayoutKey = remember(measuredPages) { Any() }
+    key(session.chapterIndex, session.navigationRevision, pageLayoutKey) {
         val pagerChapter = session.chapterIndex
-        val seekRevision = session.pageSeekRevision
+        val seekRevision = session.navigationRevision
         val pagerState = rememberPagerState(
             initialPage = session.currentEntryIndex,
             pageCount = { session.pagerEntries.size }
@@ -972,7 +979,8 @@ private fun PagedBody(
         // 滑到本章页 = 普通翻页；滑到邻章衔接页 = 直接进下一章 / 回上一章末尾
         LaunchedEffect(pagerState) {
             snapshotFlow { pagerState.settledPage }.distinctUntilChanged().collect {
-                if (session.chapterIndex == pagerChapter && session.pageSeekRevision == seekRevision) session.onPagerSettled(it)
+                if (session.chapterIndex == pagerChapter && session.navigationRevision == seekRevision &&
+                    session.pages === measuredPages) session.onPagerSettled(it)
             }
         }
 
@@ -1222,11 +1230,15 @@ private fun CurlPagedBody(
 
     // 组合期只读数据：这两个回调是给绘制/手势层用的副作用，放进 SideEffect 提交，
     // 避免在组合阶段直接写外部状态（重组时可能读到半更新的值）
+    val revision = session.navigationRevision
     SideEffect {
         curlState.canTurn = { d -> entries.getOrNull(curIdx + d)?.page != null }
         curlState.onCommit = { d ->
-            curlState.pendingTarget = entries.getOrNull(curIdx + d)
-            session.onPagerSettled(curIdx + d)
+            if (!session.changingChapter && session.navigationRevision == revision &&
+                session.chapterIndex == entryKey.first && session.currentEntryIndex == curIdx) {
+                curlState.pendingTarget = entries.getOrNull(curIdx + d)
+                session.onPagerSettled(curIdx + d)
+            }
         }
     }
 

@@ -119,6 +119,7 @@ internal class CurlState(private val scope: CoroutineScope) {
      */
     var pendingTarget by mutableStateOf<PagerEntry?>(null)
 
+    private var dragCommit: ((Int) -> Unit)? = null
     private var queuedDir = 0
     private var job: Job? = null
 
@@ -133,6 +134,7 @@ internal class CurlState(private val scope: CoroutineScope) {
         job?.cancel()
         job = null
         queuedDir = 0
+        dragCommit = null
         dir = 0
         progress = 0f
         busy = false
@@ -141,6 +143,7 @@ internal class CurlState(private val scope: CoroutineScope) {
 
     /** 起拖：方向已定，进度交给 [dragBy] 跟手 */
     fun beginDrag(d: Int) {
+        dragCommit = onCommit
         job?.cancel()
         job = null
         dir = d
@@ -156,6 +159,9 @@ internal class CurlState(private val scope: CoroutineScope) {
 
     /** 松手：按距离/速度决定完成翻页还是回弹 */
     fun endDrag(commit: Boolean) {
+        if (!busy || dir == 0) return
+        val commitPage = dragCommit ?: return
+        val direction = dir
         job = scope.launch {
             if (commit) {
                 animate(
@@ -163,7 +169,7 @@ internal class CurlState(private val scope: CoroutineScope) {
                     targetValue = 1f,
                     animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
                 ) { value, _ -> progress = value }
-                onCommit(dir)
+                commitPage(direction)
                 // onCommit 正常会置好 pendingTarget，等目标页就位；没有则直接收尾
                 if (pendingTarget == null) finishCommit()
             } else {
@@ -187,13 +193,14 @@ internal class CurlState(private val scope: CoroutineScope) {
         dir = d
         busy = true
         progress = 0f
+        val commitPage = onCommit
         job = scope.launch {
             animate(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
             ) { value, _ -> progress = value }
-            onCommit(d)
+            commitPage(d)
             if (pendingTarget == null) finishCommit()
         }
     }
@@ -210,6 +217,7 @@ internal class CurlState(private val scope: CoroutineScope) {
     }
 
     private fun reset() {
+        dragCommit = null
         dir = 0
         progress = 0f
         busy = false

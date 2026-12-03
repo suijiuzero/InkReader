@@ -76,15 +76,20 @@ internal object LeadingContents {
         if (candidates.size < MIN_ENTRIES) return candidates
         val explicit = lines.take(256).indexOfFirst(::isLabel)
         if (candidates.first() > (if (explicit >= 0) 256 else 45)) return candidates
-        var end = 1
+        // Reconstructed books can put a genuine chapter heading before their retained
+        // contents. Detect the entries after the explicit label; never discard that prefix.
+        val tocStart = if (explicit >= 0 && candidates.binarySearch(explicit) >= 0)
+            candidates.indexOfFirst { it > explicit }.takeIf { it >= 0 } ?: return candidates else 0
+        val labelCandidate = if (tocStart > 0 && candidates[tocStart - 1] == explicit) 1 else 0
+        var end = tocStart + 1
         while (end < candidates.size) {
             val gap = lines.subList(candidates[end - 1] + 1, candidates[end]).sumOf { it.trim().length }
             if (gap > TOC_GAP_CHARS) break
             end++
         }
-        if (end < MIN_ENTRIES) return candidates
+        if (end - tocStart + labelCandidate < MIN_ENTRIES) return candidates
         // Unlabelled short chapters spanning real volumes are not evidence of a contents page.
-        if (explicit < 0 && (candidates.first()..candidates[end - 1]).any { extractVolumeTitle(lines[it]) != null }) return candidates
+        if (explicit < 0 && (candidates[tocStart]..candidates[end - 1]).any { extractVolumeTitle(lines[it]) != null }) return candidates
         var activeVolume = ""
         var cursorLine = 0
         val keys = candidates.map { candidate ->
@@ -100,12 +105,12 @@ internal object LeadingContents {
         }
         // Repeated chapter numbers in different volumes are distinct contents entries.
         val seen = HashSet<String>()
-        val duplicate = (0 until end).firstOrNull { !seen.add(keys[it]) }
+        val duplicate = (tocStart until end).firstOrNull { !seen.add(keys[it]) }
         val tocEnd = duplicate ?: end
-        if (tocEnd < MIN_ENTRIES - 1) return candidates
+        if (tocEnd - tocStart + labelCandidate < MIN_ENTRIES - 1) return candidates
         // A missing entry must leave the cursor in place for later entries. Record
         // the last occurrence of each TOC key so misses never rescan the suffix.
-        val toc = keys.subList(0, tocEnd)
+        val toc = keys.subList(tocStart, tocEnd)
         val lastPositions = toc.associateWithTo(HashMap()) { -1 }
         for (index in tocEnd until keys.size) {
             if (index and 1023 == 0) ParseCancellation.checkpoint()
@@ -120,7 +125,8 @@ internal object LeadingContents {
             matched++
         }
         // Number matches alone need several entries in the same order. Never delete a merely dense cluster.
-        if (matched < 3 || matched * 2 < tocEnd) return candidates
-        return candidates.subList(tocEnd, candidates.size).toList()
+        if (matched < 3 || matched * 2 < toc.size + labelCandidate) return candidates
+        return if (tocStart == 0) candidates.subList(tocEnd, candidates.size).toList()
+            else candidates.take(tocStart).filterNot { it == explicit } + candidates.subList(tocEnd, candidates.size)
     }
 }

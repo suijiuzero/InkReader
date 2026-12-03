@@ -91,14 +91,16 @@ object ReaderPageSeekChecks {
         val second = repo.addEmptyChapter(book, "Second chapter")
         repo.saveChapterText(repo.chapters(book).single { it.id == second }, "第二章定位校验。".repeat(450))
         repo.addEmptyChapter(book, "Empty chapter")
+        var mountSequence = 0
         fun mount(theme: ReaderTheme = ReaderTheme.PAPER, mode: PageMode = PageMode.PAGE,
                   animation: PageAnimation = PageAnimation.NONE, id: Long = book): ReaderSession {
             main { activity.setContent {} }
             runner.waitForIdleSync()
             val previous = active()
+            val mountToken = ++mountSequence
             main {
                 container.prefs.save(ReaderPrefs(theme = theme, pageMode = mode, pageAnimation = animation, chapterFlash = false))
-                activity.setContent { key(theme, mode, animation, id) { InkTheme(readerTheme = theme) {
+                activity.setContent { key(mountToken, theme, mode, animation, id) { InkTheme(readerTheme = theme) {
                     ReaderScreen(container, id, 0, 0, {}, { _, _ -> }, { _, _ -> }, {}, {})
                 } } }
             }
@@ -135,6 +137,52 @@ object ReaderPageSeekChecks {
                     await("Previous chapter must start at zero") { session.chapterIndex == 0 && session.currentOffset() == 0 && !session.changingChapter }
                     click(context.getString(R.string.reader_next_chapter))
                     await("Next chapter must start at zero") { session.chapterIndex == 1 && session.currentOffset() == 0 && !session.changingChapter }
+                }
+            }
+            checkCase("explicit positioning wins over in-flight cover and fold animations") {
+                for (animation in listOf(PageAnimation.COVER, PageAnimation.FOLD)) {
+                    val session = mount(animation = animation)
+                    tapBody()
+                    await("Toolbar did not close") { find(context.getString(R.string.reader_book_page_progress)) == null }
+                    fun turnThen(position: () -> Unit) {
+                        var handled = false
+                        main { handled = container.readerKeyHandler?.invoke(android.view.KeyEvent.KEYCODE_VOLUME_DOWN) == true }
+                        check(handled) { "Reader did not receive volume-down page turn" }
+                        Thread.sleep(70)
+                        main(position)
+                        Thread.sleep(800)
+                    }
+                    turnThen { session.seekToPage(BookPageTarget(0, 4)) }
+                    check(session.chapterIndex == 0 && session.pageIndex == 4) { "Old $animation animation overrode page seek: ${state()}" }
+                    val anchor = session.pages[2].startOffset
+                    turnThen { session.jumpToOffset(anchor) }
+                    check(session.chapterIndex == 0 && session.currentOffset() == anchor) { "Old $animation animation overrode search anchor: ${state()}" }
+                    turnThen { session.nextChapter() }
+                    check(session.chapterIndex == 1 && session.currentOffset() == 0) { "Old $animation animation overrode chapter navigation: ${state()}" }
+                }
+            }
+            checkCase("scroll-mode empty chapters keep volume-key navigation working") {
+                val session = mount(mode = PageMode.SCROLL)
+                seek(session, 1, 2)
+                seek(session, 2, 0)
+                tapBody()
+                await("Toolbar did not close") { find(context.getString(R.string.reader_book_page_progress)) == null }
+                main { container.readerKeyHandler?.invoke(android.view.KeyEvent.KEYCODE_VOLUME_UP) }
+                await("Volume-up stayed on empty chapter") { session.chapterIndex == 1 && session.currentOffset() == 0 && !session.changingChapter }
+            }
+            checkCase("font relayout retains the same text anchor across all page animations") {
+                for (animation in PageAnimation.entries) {
+                    val session = mount(animation = animation)
+                    main { session.seekToPage(BookPageTarget(0, 4)) }
+                    await("Initial anchor missing") { session.pageIndex == 4 && !session.changingChapter }
+                    val anchor = session.currentOffset()
+                    val before = session.pages
+                    main { session.updatePrefs({ it.copy(fontSize = it.fontSize + 4f) }, persist = false) }
+                    await("Text anchor lost during font relayout: $animation") {
+                        session.pages !== before && session.pages.getOrNull(session.pageIndex)?.let { anchor in it.startOffset until it.endOffset } == true
+                    }
+                    Thread.sleep(400)
+                    check(session.pages.getOrNull(session.pageIndex)?.let { anchor in it.startOffset until it.endOffset } == true) { "Old pager overwrote relayout anchor: $animation" }
                 }
             }
             checkCase("physical dragging previews pages without seeking; release commits; cancellation does not jump") {

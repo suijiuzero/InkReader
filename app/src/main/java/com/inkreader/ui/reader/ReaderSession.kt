@@ -187,7 +187,7 @@ class ReaderSession(
     private var pendingDirection = androidx.compose.ui.unit.LayoutDirection.Ltr
     private var pendingOffset: Int? = null
     private var pendingPageSeek: BookPageTarget? = null
-    var pageSeekRevision by mutableIntStateOf(0)
+    var navigationRevision by mutableIntStateOf(0)
         private set
     private var paginationJob: Job? = null
     private var paginationSerial = 0L
@@ -549,6 +549,8 @@ class ReaderSession(
         this.pendingDensity = density
         this.pendingDirection = direction
         if (changed) {
+            navigationRevision++
+            pageTurn = null
             // 排版上下文变了，邻章缓存里的页码全部作废
             invalidateNeighbors()
             if (prefs.pageMode == PageMode.SCROLL) { scrollOffset = anchor; jumpRequest = anchor }
@@ -863,6 +865,7 @@ class ReaderSession(
 
     fun gotoChapter(index: Int, offset: Int = 0) {
         if (index !in chapters.indices) return
+        navigationRevision++
         loadChapter(index, offset)
     }
 
@@ -894,7 +897,7 @@ class ReaderSession(
     /** Previewing is metadata only; the released target paginates at most the selected chapter. */
     fun seekToPage(target: BookPageTarget) {
         if (target.chapterIndex !in chapters.indices) return
-        pageSeekRevision++
+        navigationRevision++
         pageTurn = null
         if (target.chapterIndex == chapterIndex && chapterLoadJob?.isActive != true) {
             if (paginationJob?.isActive != true && pages.isNotEmpty()) {
@@ -908,7 +911,10 @@ class ReaderSession(
 
     fun jumpToOffset(offset: Int) {
         if (offset < 0) return
+        navigationRevision++
+        pageTurn = null
         pendingPageSeek = null
+        pendingOffset = if (paginationJob?.isActive == true || pages.isEmpty()) offset else null
         if (prefs.pageMode == PageMode.SCROLL) {
             scrollOffset = offset
             jumpRequest = offset
@@ -1020,6 +1026,8 @@ class ReaderSession(
         if (persist) container.prefs.save(next)
         if (themeChanged) container.library.syncUiTheme()
         if (!layoutChanged) return
+        navigationRevision++
+        pageTurn = null
         invalidateNeighbors()
         if (modeChanged || next.pageMode == PageMode.SCROLL) {
             scrollOffset = anchor

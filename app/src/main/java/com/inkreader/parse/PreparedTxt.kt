@@ -274,7 +274,16 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
                 if (pieces.isNotEmpty()) pieces += literal("\n\n")
                 pieces += joined(carry, "\n")
             }
-            range(start + 1, stop)?.let { if (pieces.isNotEmpty()) pieces += literal("\n\n"); pieces += it }
+            range(start + 1, stop)?.let { bodyRange ->
+                // A leading preface/volume is joined after the body is trimmed, as in
+                // assembleParts. Removing a repeated header after joining left its
+                // following blank line inside the concatenation and shifted offsets.
+                val body = if (pieces.isEmpty()) listOf(bodyRange) else omitDuplicateHeaders(listOf(bodyRange))
+                if (body.isNotEmpty()) {
+                    if (pieces.isNotEmpty()) pieces += literal("\n\n")
+                    pieces += body
+                }
+            }
             val section = Section(if (options.cleanWatermark) ChapterSplitter.cleanChapterTitle(rawTitle) else rawTitle, omitDuplicateHeaders(pieces), volume)
             result += if (preserveBoundaries) listOf(section) else chunks(section, ChapterSplitter.MAX_CHAPTER_CHARS, true)
             carry = peeled.map { Piece(text.starts[it], text.ends[it]) }

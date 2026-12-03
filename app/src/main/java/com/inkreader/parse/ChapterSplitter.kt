@@ -740,7 +740,7 @@ object ChapterSplitter {
             if (extractVolumeTitle(first) != null || extractVolumeTitle(second) != null) continue
             val number = chapterOrderFromTitle(first) ?: continue
             val nextNumber = chapterOrderFromTitle(second) ?: continue
-            if (number !in 1 until ORDER_BACK_MATTER || nextNumber !in 1 until ORDER_BACK_MATTER ||
+            if (number !in 0 until ORDER_BACK_MATTER || nextNumber !in 0 until ORDER_BACK_MATTER ||
                 classifyFamily(first) != classifyFamily(second)) continue
             val afterNext = headings.getOrNull(k + 2) ?: lines.size
             fun hasFollowingBody() = (next + 1 until afterNext).any {
@@ -1047,7 +1047,7 @@ object ChapterSplitter {
             val index = volumeLines.binarySearch(line)
             if (index >= 0) index + 1 else -index - 1
         }
-        val numbers = candidates.map { chapterOrderFromTitle(canonical[it])?.takeIf { n -> n in 1 until ORDER_BACK_MATTER } }
+        val numbers = candidates.map { chapterOrderFromTitle(canonical[it])?.takeIf { n -> n in 0 until ORDER_BACK_MATTER } }
         return candidates.mapIndexed { index, line ->
             val reasons = linkedSetOf(HeadingReason.TITLE_SHAPE)
             val family = classifyFamily(canonical[line])
@@ -1358,7 +1358,7 @@ object ChapterSplitter {
         val en = if (cn == null) gapEnMarker.find(title) else null
         val match = cn ?: en ?: return null
         val token = if (cn != null) numberSpaces.replace(cn.groupValues[1], "") else match.groupValues[1]
-        val number = parseNumberToken(token)?.takeIf { it in 1 until ORDER_BACK_MATTER } ?: return null
+        val number = parseNumberToken(token)?.takeIf { it in 0 until ORDER_BACK_MATTER } ?: return null
         val kind = if (cn != null) cn.groupValues[2].replace('話', '话')
             else if (title.startsWith("ep", ignoreCase = true)) "话" else "章"
         val tail = title.substring(match.range.last + 1)
@@ -1644,21 +1644,20 @@ object ChapterSplitter {
 
             val prevBlank = i == 0 || lines[i - 1].isBlank()
             val nextBlank = i == lines.lastIndex || lines[i + 1].isBlank()
-            val nextLong = run {
+            val standalone = prevBlank || nextBlank || run {
                 val nx = lines.getOrNull(i + 1)
                 nx != null && nx.isNotBlank() && nx.trim().length > 44
             }
-            val standalone = prevBlank || nextBlank || nextLong
             if (t.length > 44 && (!prevBlank || !nextBlank || chapterOrderFromTitle(t) == null)) continue
 
             if (contextGated) {
                 if (!standalone) continue
-            } else {
-                val nextIsTitle = run {
-                    val nx = lines.getOrNull(i + 1)?.trim()
-                    nx != null && nx.isNotEmpty() && patterns.any { it.matches(if (canonical) headingText(nx) else nx) }
+            } else if (!standalone) {
+                val next = lines.getOrNull(i + 1)?.trim().orEmpty()
+                if (next.isNotEmpty()) {
+                    val nextTitle = if (canonical) headingText(next) else next
+                    if (patterns.any { it.matches(nextTitle) }) adjacentWithoutBody += i
                 }
-                if (nextIsTitle && !standalone) adjacentWithoutBody += i
             }
             out += i
         }
@@ -1698,7 +1697,7 @@ object ChapterSplitter {
 
     internal fun isContentsEntry(title: String): Boolean {
         val heading = continuityHeading(title, relaxed = true) ?: return false
-        return heading.number in 1 until ORDER_BACK_MATTER && !looksLikeChapterReference(title)
+        return heading.number in 0 until ORDER_BACK_MATTER && !looksLikeChapterReference(title)
     }
 
     /**

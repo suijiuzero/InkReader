@@ -17,7 +17,7 @@ internal object DuplicateChapterHeadings {
         val title = HeadingNumbers.canonical(raw.trim())
         if (ChapterSplitter.looksLikeChapterReference(title)) return null
         val match = prefix.matchEntire(title) ?: return null
-        val number = ChapterSplitter.chapterOrderFromTitle(title)?.takeIf { it in 1..10000000 } ?: return null
+        val number = ChapterSplitter.chapterOrderFromTitle(title)?.takeIf { it in 0..10000000 } ?: return null
         val kind = match.groupValues[1].ifEmpty { if (title.startsWith("ep", true)) "话" else "章" }.replace('話', '话').replace('節', '节')
         val subtitleText = match.groupValues[2].trimStart { it.isWhitespace() || it in ":：.,，、—–-·" }
         val subtitle = subtitleText.filterNot { it.isWhitespace() }.lowercase(java.util.Locale.ROOT)
