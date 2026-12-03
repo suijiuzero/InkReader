@@ -76,7 +76,7 @@ object HtmlTextExtractor {
                 when {
                     skipTag != null -> Unit
                     titleBuf != null -> titleBuf.append(decodeEntities(text))
-                    else -> appendText(text, cur, preserveWs = inPre)
+                    else -> appendText(text, cur, preserveWs = inPre, decode = true)
                 }
                 i = end
                 continue
@@ -100,11 +100,15 @@ object HtmlTextExtractor {
                 if (html.startsWith("<![CDATA[", i)) {
                     val e = html.indexOf("]]>", i + 9)
                     val body = html.substring(i + 9, if (e < 0) n else e)
-                    if (skipTag == null) appendText(body, cur, preserveWs = inPre)
+                    when {
+                        skipTag != null -> Unit
+                        titleBuf != null -> titleBuf.append(body)
+                        else -> appendText(body, cur, preserveWs = inPre, decode = false)
+                    }
                     i = if (e < 0) n else e + 3
                     continue
                 }
-                val e = html.indexOf('>', p)
+                val e = findDeclarationEnd(html, i)
                 i = if (e < 0) n else e + 1
                 continue
             }
@@ -236,22 +240,26 @@ object HtmlTextExtractor {
         val sb = StringBuilder(html.length)
         var i = 0
         while (i < html.length) {
-            if (html[i] == '<') {
-                if (html.startsWith("<!--", i)) {
-                    val end = html.indexOf("-->", i + 4)
-                    if (end < 0) break
-                    i = end + 3
-                    continue
-                }
-                val end = findTagEnd(html, i + 1)
+            val open = html.indexOf('<', i)
+            val textEnd = if (open < 0) html.length else open
+            if (textEnd > i) sb.append(decodeEntities(html.substring(i, textEnd)))
+            if (open < 0) break
+            if (html.startsWith("<![CDATA[", open)) {
+                val end = html.indexOf("]]>", open + 9)
+                sb.append(html, open + 9, if (end < 0) html.length else end)
                 if (end < 0) break
-                i = end + 1
-            } else {
-                sb.append(html[i])
-                i++
+                i = end + 3
+                continue
             }
+            val end = when {
+                html.startsWith("<!--", open) -> html.indexOf("-->", open + 4).let { if (it < 0) -1 else it + 2 }
+                html.getOrNull(open + 1) == '!' || html.getOrNull(open + 1) == '?' -> findDeclarationEnd(html, open)
+                else -> findTagEnd(html, open + 1)
+            }
+            if (end < 0) break
+            i = end + 1
         }
-        return decodeEntities(sb.toString())
+        return sb.toString()
     }
 
     /** A quoted attribute may contain both angle brackets; HTML quotes have no backslash escape. */
@@ -270,9 +278,41 @@ object HtmlTextExtractor {
         return -1
     }
 
+    /** Skip declarations without treating quoted delimiters or an internal DTD subset as book text. */
+    private fun findDeclarationEnd(html: String, start: Int): Int {
+        if (html.getOrNull(start + 1) == '?') {
+            val end = html.indexOf("?>", start + 2)
+            return if (end < 0) html.indexOf('>', start + 2) else end + 1
+        }
+        if (!html.regionMatches(start, "<!DOCTYPE", 0, 9, ignoreCase = true)) return html.indexOf('>', start + 2)
+        val next = html.getOrNull(start + 9)
+        if (next != null && !next.isWhitespace() && next != '[' && next != '>') return html.indexOf('>', start + 2)
+        var depth = 0
+        var i = start + 9
+        while (i < html.length) {
+            when (val ch = html[i]) {
+                '\'', '"' -> {
+                    i = html.indexOf(ch, i + 1)
+                    if (i < 0) return -1
+                }
+                '<' -> if (html.startsWith("<!--", i)) {
+                    val end = html.indexOf("-->", i + 4)
+                    if (end < 0) return -1
+                    i = end + 3
+                    continue
+                }
+                '[' -> depth++
+                ']' -> if (depth > 0) depth--
+                '>' -> if (depth == 0) return i
+            }
+            i++
+        }
+        return -1
+    }
+
     /** 文本追加：普通模式下压缩连续空白；[preserveWs] 为 true（<pre> 内）时原样保留 */
-    private fun appendText(text: String, sb: StringBuilder, preserveWs: Boolean) {
-        val decoded = decodeEntities(text)
+    private fun appendText(text: String, sb: StringBuilder, preserveWs: Boolean, decode: Boolean) {
+        val decoded = if (decode) decodeEntities(text) else text
         if (preserveWs) {
             sb.append(decoded)
             return
