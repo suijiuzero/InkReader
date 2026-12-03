@@ -13,23 +13,29 @@ import java.security.MessageDigest
 /** Local, read-only corpus. No titles or body text are included in reports. */
 object RealCorpusImportChecks {
     suspend fun run(context: Context, source: File, expected: JSONObject?, batch: Boolean,
-        withoutPreview: Boolean = false, profile: Boolean = false): JSONObject {
+        withoutPreview: Boolean = false, profile: Boolean = false, measureHeap: Boolean = false,
+        automatic: Boolean = false): JSONObject {
         val inputs = JSONArray(File(source, "manifest.json").readText())
         val repo = BookRepository(context); val results = JSONArray()
         val options = SplitOptions()
+        val order = if (automatic) ImportOrder.AUTO else ImportOrder.SELECTION
         fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
         suspend fun snapshot(id: Long): JSONObject {
             val hash = MessageDigest.getInstance("SHA-256")
             val imageHash = MessageDigest.getInstance("SHA-256")
+            val contentHashes = ArrayList<String>()
             val images = HashSet<String>()
             var chars = 0L
             val chapters = repo.chapters(id)
             for (chapter in chapters) {
                 val body = repo.chapterText(chapter); chars += body.length
+                val contentHash = MessageDigest.getInstance("SHA-256")
                 for (value in listOf(chapter.title, chapter.volume, body)) {
                     val bytes = value.toByteArray()
-                    hash.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array()); hash.update(bytes)
+                    val size = java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array()
+                    hash.update(size); hash.update(bytes); contentHash.update(size); contentHash.update(bytes)
                 }
+                contentHashes += contentHash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
                 val rich = repo.chapterRich(chapter, body.length)
                 for (block in rich?.blocks.orEmpty()) if (block.kind == com.inkreader.parse.RichKind.IMAGE) {
                     val reference = com.inkreader.parse.DocumentImages.reference(block.marker) ?: continue
@@ -48,6 +54,7 @@ object RealCorpusImportChecks {
                 check(checksum.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == key) { "Corpus image changed" }
             }
             return JSONObject().put("chapters", chapters.size).put("characters", chars)
+                .put("contentDigest", digest(contentHashes.sorted().joinToString("").toByteArray()))
                 .put("images", images.size).put("imageDigest", imageHash.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
                 .put("digest", hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
         }
@@ -62,16 +69,17 @@ object RealCorpusImportChecks {
             }
             if (batch) {
                 val startPreview = SystemClock.elapsedRealtime()
-                if (!withoutPreview) repo.previewImport(uris, ImportMode.SEPARATE, options, ImportOrder.SELECTION)
+                if (!withoutPreview) repo.previewImport(uris, ImportMode.SEPARATE, options, order)
                 val previewMs = SystemClock.elapsedRealtime() - startPreview
                 val started = SystemClock.elapsedRealtime()
-                val imported = repo.importResumable(uris, ImportMode.SEPARATE, null, options, ImportOrder.SELECTION) { _, _ -> }
+                val imported = repo.importResumable(uris, ImportMode.SEPARATE, null, options, order) { _, _ -> }
                 val elapsed = SystemClock.elapsedRealtime() - started
                 check(imported.failed.isEmpty() && imported.bookIds.size == uris.size)
                 for (i in imported.bookIds.indices) {
                     val value = snapshot(imported.bookIds[i]).put("id", inputs.getJSONObject(i).getInt("id"))
                     expected?.optJSONObject(value.getInt("id").toString())?.let { before ->
-                        check(before.getString("digest") == value.getString("digest")) { "Batch corpus result changed: id=${value.getInt("id")}" }
+                        val field = if (automatic && before.has("contentDigest")) "contentDigest" else "digest"
+                        check(before.getString(field) == value.getString(field)) { "Batch corpus result changed: id=${value.getInt("id")}" }
                         if (before.has("imageDigest")) check(before.getString("imageDigest") == value.getString("imageDigest") && before.getInt("images") == value.getInt("images")) { "Batch corpus images changed" }
                     }
                     results.put(value)
@@ -82,14 +90,17 @@ object RealCorpusImportChecks {
             }
             for (i in uris.indices) {
                 val item = inputs.getJSONObject(i); val startPreview = SystemClock.elapsedRealtime()
-                val preview = if (withoutPreview) null else repo.previewImport(listOf(uris[i]), ImportMode.SEPARATE, options, ImportOrder.SELECTION)
+                val preview = if (withoutPreview) null else repo.previewImport(listOf(uris[i]), ImportMode.SEPARATE, options, order)
                 val previewMs = SystemClock.elapsedRealtime() - startPreview
                 val sampler = if (profile) ImportSampler() else null
+                val heap = if (measureHeap) HeapSample() else null
                 val allocatedBefore = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
                 val start = SystemClock.elapsedRealtime(); val cpu = android.os.Process.getElapsedCpuTime()
-                val imported = try { repo.importResumable(listOf(uris[i]), ImportMode.SEPARATE, null, options, ImportOrder.SELECTION) { _, _ -> } }
-                    finally { sampler?.close() }
-                val elapsed = SystemClock.elapsedRealtime() - start; val cpuMs = android.os.Process.getElapsedCpuTime() - cpu
+                var finished = start; var finishedCpu = cpu
+                val imported = try { repo.importResumable(listOf(uris[i]), ImportMode.SEPARATE, null, options, order) { _, _ -> }.also {
+                    finished = SystemClock.elapsedRealtime(); finishedCpu = android.os.Process.getElapsedCpuTime()
+                } } finally { sampler?.close(); heap?.close() }
+                val elapsed = finished - start; val cpuMs = finishedCpu - cpu
                 val allocatedAfter = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
                 check(imported.failed.isEmpty() && imported.bookIds.size == 1) { "Corpus import failed: id=${item.getInt("id")}" }
                 val value = snapshot(imported.bookIds.single()).put("id", item.getInt("id"))
@@ -97,11 +108,13 @@ object RealCorpusImportChecks {
                     .put("encoding", preview?.encoding?.charset?.name())
                 if (allocatedBefore != null && allocatedAfter != null && allocatedAfter >= allocatedBefore)
                     value.put("allocatedBytes", allocatedAfter - allocatedBefore)
+                heap?.let { value.put("heap", it.report()) }
                 if (preview != null) check(preview.estimatedChapters == value.getInt("chapters"))
                 if (withoutPreview) check(repo.recognitionCacheHits == 0) { "Cold import unexpectedly reused a preview" }
                 sampler?.let { value.put("samples", it.report()) }
                 expected?.optJSONObject(item.getInt("id").toString())?.let { before ->
-                    check(before.getString("digest") == value.getString("digest")) { "Corpus output changed: id=${item.getInt("id")}" }
+                    val field = if (automatic && before.has("contentDigest")) "contentDigest" else "digest"
+                    check(before.getString(field) == value.getString(field)) { "Corpus output changed: id=${item.getInt("id")}" }
                     if (before.has("imageDigest")) check(before.getString("imageDigest") == value.getString("imageDigest") && before.getInt("images") == value.getInt("images")) { "Corpus images changed" }
                 }
                 results.put(value); repo.deleteBook(imported.bookIds.single())

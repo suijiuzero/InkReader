@@ -23,6 +23,7 @@ import com.inkreader.data.model.SourceType
 import com.inkreader.data.model.SplitMode
 import com.inkreader.data.model.SplitOptions
 import com.inkreader.parse.ChapterSplitter
+import com.inkreader.parse.ChapterPositionOrder
 import com.inkreader.parse.IndexedTxtStore
 import com.inkreader.parse.PreparedTxt
 import com.inkreader.parse.ChapterCorrections
@@ -538,7 +539,7 @@ class BookRepository(context: Context) {
                 db.updateBookStats(bookId, index, totalChars)
                 if (fileOrder == ImportOrder.AUTO && splitOptions.mode == SplitMode.SMART && index > 1) {
                     val namedFiles = ordered.asSequence().filter {
-                        ChapterSplitter.chapterOrderFromName(displayName(it) ?: "") != null
+                        ChapterSplitter.ordinaryChapterSortNumber(ChapterSplitter.titleFromFileName(displayName(it).orEmpty())) != null
                     }.take(2).count()
                     if (namedFiles < 2) {
                         onProgress(appContext.getString(R.string.repo_stage_sort), 0.97f)
@@ -591,6 +592,7 @@ class BookRepository(context: Context) {
                 }
                 if (imported != null) {
                     ids += imported.first; results += ImportFileResult(name, true, bookId = imported.first, chapterCount = imported.second)
+                    if (fileOrder == ImportOrder.AUTO && splitOptions.mode == SplitMode.SMART) autoSortChapters(imported.first)
                     continue
                 }
             } catch (e: CancellationException) { throw e }
@@ -857,19 +859,23 @@ class BookRepository(context: Context) {
             else it.content
         }
 
-    internal fun orderByFileName(uris: List<Uri>): List<Uri> =
-        uris.withIndex()
-            .map { entry ->
-                val name = displayName(entry.value).orEmpty()
-                Triple(entry, name, ChapterSplitter.fileOrderKey(name))
-            }
-            .sortedWith(
-                compareBy(
-                    { it.third.order }, { it.third.family }, { it.third.segment },
-                    { it.second }, { it.first.index }
-                )
-            )
-            .map { it.first.value }
+    internal fun orderByFileName(uris: List<Uri>): List<Uri> {
+        val names = uris.map { displayName(it).orEmpty() }
+        val numbers = names.map { ChapterSplitter.ordinaryChapterSortNumber(ChapterSplitter.titleFromFileName(it)) }
+        val ordinary = uris.indices.filter { numbers[it] != null }
+        // Unnumbered book filenames still use the existing alphabetical file-picker policy.
+        // Once chapter numbers are available, unnumbered/special chapter files retain anchors.
+        if (ordinary.isEmpty()) {
+            if (names.all { ChapterSplitter.isPositionPreservingSpecialTitle(ChapterSplitter.titleFromFileName(it)) }) return uris
+            return uris.indices.sortedWith(compareBy({ names[it] }, { it })).map { uris[it] }
+        }
+        val keys = names.map { ChapterSplitter.fileOrderKey(it) }
+        val ranked = ordinary.sortedWith { a, b ->
+            ChapterSplitter.compareChapterNumbers(numbers[a]!!, numbers[b]!!).takeIf { it != 0 }
+                ?: compareValuesBy(a, b, { keys[it].family }, { keys[it].segment }, { names[it] }, { it })
+        }
+        return ChapterPositionOrder.restore(numbers.map { it != null }, ranked).map { uris[it] }
+    }
 
     /** 导入单个文件为一本书，返回章节数 */
     private fun importSingle(
@@ -1093,61 +1099,80 @@ class BookRepository(context: Context) {
 
     private suspend fun insertByChapterOrder(bookId: Long, inserted: List<Pair<Long, String>>) {
         if (inserted.isEmpty()) return
-        val withOrder = inserted.mapNotNull { (id, title) ->
-            ChapterSplitter.chapterOrderFromTitle(title)?.let { id to it }
-        }
-        if (withOrder.isEmpty()) return
         val all = db.chaptersOf(bookId)
-        if (hasStructuredOrder(all)) return
-        val volumes = all.map { it.volume }.filter { it.isNotBlank() }.distinct()
-        if (volumes.size > 1 || ChapterSplitter.hasChapterNumberReset(all.map { ChapterSplitter.chapterOrderFromTitle(it.title) })) return
+        if (hasStructuredOrder(bookId, all)) return
         val newIds = inserted.map { it.first }.toSet()
-        val order = all.filter { it.id !in newIds }.toMutableList()
-        withOrder.sortedBy { it.second }.forEach { (id, n) ->
-            val ch = all.firstOrNull { it.id == id } ?: return@forEach
-            val pos = order.indexOfFirst { exist ->
-                val eo = ChapterSplitter.chapterOrderFromTitle(exist.title)
-                eo != null && eo > n
-            }
-            if (pos >= 0) order.add(pos, ch) else order.add(ch)
+        val byId = all.associateBy { it.id }
+        val incoming = inserted.map { it.first }.distinct().mapNotNull(byId::get)
+        val existing = all.filter { it.id !in newIds }
+        val runs = ArrayList<List<Chapter>>()
+        var start = 0
+        while (start < existing.size) {
+            var end = start + 1
+            while (end < existing.size && existing[end].volume == existing[start].volume) end++
+            runs += existing.subList(start, end)
+            start = end
         }
-        inserted.mapNotNull { (id, _) -> all.firstOrNull { it.id == id } }
-            .filter { ch -> order.none { it.id == ch.id } }
-            .forEach { order.add(it) }
-        if (order.size == all.size) reorderChapters(bookId, order.map { it.id })
+        val scopes = runs.indices.groupBy { runs[it].first().volume }
+        val additions = Array(runs.size) { ArrayList<Chapter>() }
+        val remaining = ArrayList<Chapter>()
+        for (chapter in incoming) {
+            val scope = scopes[chapter.volume]?.singleOrNull()
+            if (scope == null) remaining += chapter else additions[scope] += chapter
+        }
+        val order = ArrayList<Long>(all.size)
+        fun appendScope(old: List<Chapter>, added: List<Chapter>) {
+            val scope = old + added
+            val numbers = scope.map { ChapterSplitter.ordinaryChapterSortNumber(it.title) }
+            val indexes = if (ChapterSplitter.hasChapterNumberReset(numbers.map { it?.firstOrNull() })) scope.indices.toList()
+                else ChapterPositionOrder.appended(numbers, old.size)
+            indexes.forEach { order += scope[it].id }
+        }
+        runs.forEachIndexed { i, run -> appendScope(run, additions[i]) }
+        start = 0
+        while (start < remaining.size) {
+            var end = start + 1
+            while (end < remaining.size && remaining[end].volume == remaining[start].volume) end++
+            appendScope(emptyList(), remaining.subList(start, end))
+            start = end
+        }
+        if (order.size == all.size && order != all.map { it.id }) reorderChaptersLocked(bookId, order, null)
     }
 
     /** Conservative ordering for automatic import. */
     suspend fun autoSortChapters(bookId: Long): Int = bookWrite(bookId) {
         val all = db.chaptersOf(bookId)
-        if (all.size <= 1 || hasStructuredOrder(all)) return@bookWrite all.size
-        val orders = all.map { ChapterSplitter.chapterOrderFromTitle(it.title) }
-        if (ChapterSplitter.hasChapterNumberReset(orders)) return@bookWrite all.size
-        val slots = all.indices.filter { orders[it] != null }
-        if (slots.size < 2) return@bookWrite all.size
-        val ranked = slots.sortedWith(compareBy({ orders[it]!! }, { it }))
-        val sorted = all.toMutableList()
-        slots.forEachIndexed { k, slot -> sorted[slot] = all[ranked[k]] }
-        if (sorted.map { it.id } != all.map { it.id }) {
-            reorderChapters(bookId, sorted.map { it.id })
+        if (all.size <= 1 || hasStructuredOrder(bookId, all)) return@bookWrite all.size
+        val numbers = all.map { ChapterSplitter.ordinaryChapterSortNumber(it.title) }
+        val order = all.map { it.id }.toMutableList()
+        var start = 0
+        while (start < all.size) {
+            var end = start + 1
+            while (end < all.size && all[end].volume == all[start].volume) end++
+            val scope = numbers.subList(start, end)
+            if (!ChapterSplitter.hasChapterNumberReset(scope.map { it?.firstOrNull() }))
+                ChapterPositionOrder.sorted(scope).forEachIndexed { i, index -> order[start + i] = all[start + index].id }
+            start = end
         }
-        sorted.size
+        if (order != all.map { it.id }) reorderChaptersLocked(bookId, order, null)
+        all.size
     }
 
-    private fun hasStructuredOrder(chapters: List<Chapter>): Boolean = chapters.any {
-        it.sourceName.endsWith(".epub", ignoreCase = true) ||
-            (ChapterSplitter.hierarchicalNumber(it.title)?.size ?: 0) > 1
-    }
+    private fun hasStructuredOrder(bookId: Long, chapters: List<Chapter>): Boolean =
+        db.getBook(bookId)?.sourceType == SourceType.EPUB || chapters.any {
+            it.sourceName.endsWith(".epub", ignoreCase = true) ||
+                (ChapterSplitter.hierarchicalNumber(it.title)?.size ?: 0) > 1
+        }
 
     enum class ChapterSortResult { SORTED, ALREADY_SORTED, NOT_ENOUGH_NUMBERS, AMBIGUOUS_NUMBERING }
 
-    /** User-requested sorting preserves volume runs and slots without a recognized number. */
+    /** User-requested sorting preserves volume runs and anchors special/unnumbered chapter groups. */
     suspend fun sortChaptersByTitle(bookId: Long): ChapterSortResult = bookWrite(bookId) {
         val chapters = db.chaptersOf(bookId).map {
             it.copy(volume = ChapterSplitter.storedVolumeForChapter(it.title, it.volume, it.sourceName))
         }
         val order = chapters.map { it.id }.toMutableList()
-        val numbers = chapters.map { ChapterSplitter.chapterSortNumber(it.title) }
+        val numbers = chapters.map { ChapterSplitter.ordinaryChapterSortNumber(it.title) }
         var sortable = false
         var start = 0
         while (start < chapters.size) {
@@ -1159,10 +1184,9 @@ class BookRepository(context: Context) {
                 if (volume.isBlank() && ChapterSplitter.hasRepeatedChapterNumbers(numbers.subList(start, end)))
                     return@bookWrite ChapterSortResult.AMBIGUOUS_NUMBERING
                 sortable = true
-                val ranked = slots.sortedWith { first, second ->
-                    ChapterSplitter.compareChapterNumbers(numbers[first]!!, numbers[second]!!)
+                ChapterPositionOrder.sorted(numbers.subList(start, end)).forEachIndexed { i, index ->
+                    order[start + i] = chapters[start + index].id
                 }
-                slots.forEachIndexed { index, slot -> order[slot] = chapters[ranked[index]].id }
             }
             start = end
         }

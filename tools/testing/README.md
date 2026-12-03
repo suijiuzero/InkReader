@@ -1,5 +1,18 @@
 # 模拟器测试工具
 
+## 特殊章节位置与排序性能
+
+在任务专用模拟器上，安装同一次兼容构建的主包和测试包后运行：
+
+```powershell
+adb -s emulator-5554 shell am instrument -w -r -e chapterPositions true com.inkreader.test/com.inkreader.AuditInstrumentation
+adb -s emulator-5554 shell am instrument -w -r -e chapterPositions true -e benchmarkOnly true com.inkreader.test/com.inkreader.AuditInstrumentation
+```
+
+第一条执行隔离书库中的主动／自动排序、无预览批量导入、文件排序、追加、分卷、拖拽保存、导出往返及中断恢复，核对身份、正文哈希、全部五类标记和阅读位置。第二条只测万章主动／自动排序及两千章追加，可在旧基线和新版主包上使用同一个兼容测试包；它跳过新顺序契约断言，但仍检查身份、正文及关联数据完整性。
+
+基准不计造数和正文校验时间，使用生产仓库 API；`allocatedBytes` 是 ART 累计分配量，`heap` 是每 5 ms 采样的托管堆使用量，不是 RSS 或精确瞬时峰值。对照时采用相同配置、A-B-B-A 次序并停止并发构建。完整实测和覆盖范围见 [特殊章节排序说明](../../docs/特殊章节锚定排序.md)。
+
 ## 大书导入和重新分章基线
 
 安装同一次构建的主包和测试包后，在专用模拟器运行：

@@ -13,7 +13,8 @@ import java.io.File
 
 /** Optional private inputs remain outside fixtures. Reports counts and hashes only. */
 object ResplitParityChecks {
-    suspend fun run(context: Context, inputs: List<File>, verify: Boolean, quickText: Boolean = false): JSONObject {
+    suspend fun run(context: Context, inputs: List<File>, verify: Boolean, quickText: Boolean = false,
+        measureHeap: Boolean = false): JSONObject {
         require(inputs.isNotEmpty())
         val repo = BookRepository(context); val rows = JSONArray()
         try {
@@ -57,9 +58,11 @@ object ResplitParityChecks {
                     Triple(it.title, DocumentImages.hash(body.toByteArray()), repo.chapterRich(it, body.length))
                 }
                 val before = snapshot()
+                val heap = if (measureHeap) HeapSample() else null
                 val start = SystemClock.elapsedRealtime()
-                repo.resplitBook(id, options)
-                val elapsed = SystemClock.elapsedRealtime() - start
+                var elapsed = 0L
+                try { repo.resplitBook(id, options); elapsed = SystemClock.elapsedRealtime() - start }
+                finally { heap?.close() }
                 val after = snapshot()
                 val beforeTitles = before.map { it.first }.toSet()
                 val extras = after.filter { it.first !in beforeTitles }
@@ -77,6 +80,7 @@ object ResplitParityChecks {
                         .put("contentsLabel", com.inkreader.parse.LeadingContents.isLabel(ChapterSplitter.headingText(extra.first)))
                         .put("digits", extra.first.count { it.isDigit() }) }))
                 rows.put(row)
+                heap?.let { row.put("heap", it.report()) }
                 if (verify) check(before == after) { "Resplit differs from import: $row" }
                 if (verify) {
                     checkAnchors(); check(repo.undoBookChange(id) == 1 && snapshot() == before); checkAnchors()

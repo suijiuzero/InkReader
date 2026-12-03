@@ -196,7 +196,7 @@ object NavigationChecks {
                 runBlocking {
                     val gap = seedChapters(second, listOf(title(10), "旁白", title(3), title(5)))
                     check(repo.sortChaptersByTitle(second) == ChapterSortResult.SORTED)
-                    check(repo.chapters(second).map { it.id } == listOf(gap[2], gap[1], gap[3], gap[0]))
+                    check(repo.chapters(second).map { it.id } == listOf(gap[2], gap[3], gap[0], gap[1]))
                     val resets = seedChapters(retained, listOf(10, 1, 10, 1).map(::title))
                     check(repo.sortChaptersByTitle(retained) == ChapterSortResult.AMBIGUOUS_NUMBERING)
                     check(repo.chapters(retained).map { it.id } == resets)
@@ -205,7 +205,7 @@ object NavigationChecks {
                     check(repo.sortChaptersByTitle(retained) == ChapterSortResult.SORTED)
                     check(repo.chapters(retained).map { it.id } == listOf(resets[1], resets[0], resets[3], resets[2]))
                 }
-                passed += "chapter sorting handles missing numbers, keeps unrecognized slots, and respects volume resets"
+                passed += "chapter sorting handles missing numbers, anchors unnumbered chapters, and respects volume resets"
                 val longTitle = "第八幕：" + "测试长标题自动换行并完整显示".repeat(4)
                 runBlocking { repo.renameChapter(repo.chapters(first).first().id, longTitle) }
                 runner.runOnMainSync { activity.setContent {

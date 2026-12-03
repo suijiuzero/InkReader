@@ -45,8 +45,15 @@ object DeviceAlgorithmChecks {
         val merged = repo.importDocuments(files.map { Uri.fromFile(it) }, ImportMode.MERGE, "分段排序测试",
             splitOptions = SplitOptions(mode = SplitMode.PER_FILE, cleanWatermark = false)) { _, _ -> }
         check(merged.failed.isEmpty())
-        check(repo.chapters(merged.bookIds.single()).map { it.title } == listOf("最终章（上）", "最终章（中）", "最终章（下）"))
-        passed += "multipart file import orders upper middle lower through repository"
+        check(repo.chapters(merged.bookIds.single()).map { it.title } == listOf("最终章（下）", "最终章（上）", "最终章（中）"))
+        passed += "special-only multipart file import preserves source order without guessing placement"
+        val ordinaryFiles = listOf("第10章（下）", "第11章", "第10章（上）", "第10章（中）").map { file("$it.txt", body) }
+        val ordinaryMerged = repo.importDocuments(ordinaryFiles.map { Uri.fromFile(it) }, ImportMode.MERGE, "普通分段排序测试",
+            splitOptions = SplitOptions(mode = SplitMode.PER_FILE, cleanWatermark = false)) { _, _ -> }
+        check(ordinaryMerged.failed.isEmpty())
+        check(repo.chapters(ordinaryMerged.bookIds.single()).map { it.title } == listOf("第10章（上）", "第10章（中）", "第10章（下）", "第11章"))
+        check(repo.chapters(ordinaryMerged.bookIds.single()).all { repo.chapterText(it).contains(body) })
+        passed += "ordinary numbered multipart files still sort upper middle lower through repository"
 
         val docxXml = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>" +
             listOf(0 to "第一卷 春", -1 to "卷首说明", 1 to "第一章 初见", -1 to body, 1 to "第二章 重逢", -1 to body,

@@ -47,11 +47,12 @@ object RecognitionChecks {
                 check(HeadingNumbers.digits(raw) == previous)
                 JSONObject().put("bmpCodeUnits", 65536).put("supplementaryDigits", 50)
             }
-            test("existing 154-file multilingual corpus preserves previous recognition and all body blocks") {
+            test("existing 154-file corpus preserves recognition/body and uses annotated source positions for special chapters") {
                 val assets = runner.context.assets
                 val manifest = JSONArray(assets.open("txt-corpus/manifest.json").bufferedReader().use { it.readText() })
                 var limitations = 0
                 var rejected = 0
+                var sourceOrderContracts = 0
                 for (index in 0 until manifest.length()) {
                     val item = manifest.getJSONObject(index)
                     val id = item.getString("id")
@@ -69,7 +70,13 @@ object RecognitionChecks {
                     check(result.failed.isEmpty()) { "$id import: ${result.failed}" }
                     val chapters = repo.chapters(result.bookIds.single())
                     val actual = chapters.map { it.title }
-                    val expected = item.optJSONArray("titles")
+                    // Frozen fixtures retain both old automatic-order and independently annotated
+                    // source-order contracts. Only the explicitly superseded back-matter placement
+                    // uses source_titles; ordinary numeric sorting and every body check stay strict.
+                    val expected = if (item.optString("ordering_reason") == "Existing import contract: back matter follows numbered chapters") {
+                        sourceOrderContracts++
+                        item.getJSONArray("source_titles")
+                    } else item.optJSONArray("titles")
                     if (expected != null && !item.optBoolean("plain")) {
                         val titles = (0 until expected.length()).map { expected.getString(it) }
                         check(actual == titles) { "$id titles: $actual expected $titles" }
@@ -87,6 +94,7 @@ object RecognitionChecks {
                     repo.deleteBook(result.bookIds.single())
                 }
                 JSONObject().put("cases", manifest.length()).put("rejectedEmpty", rejected)
+                    .put("specialSourceOrderContracts", sourceOrderContracts)
                     .put("recognitionLimitations", limitations)
             }
             test("all independently annotated gold files decode and split on Android") {

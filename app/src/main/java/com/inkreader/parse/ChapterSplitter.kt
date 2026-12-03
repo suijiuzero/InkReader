@@ -66,7 +66,7 @@ object ChapterSplitter {
         "|interlude|幕間|幕间|间章|間章|插章|作者的话|内容提要|目录"
 
     /** 完整匹配，括号成对；编号只属于特殊章，不能被误当正文章号排序。 */
-    private fun specialPattern(words: String): Regex {
+    private fun specialPattern(words: String, subtitleLimit: Int = 24): Regex {
         val brackets = listOf("（" to "）", "(" to ")", "【" to "】", "[" to "]", "「" to "」", "『" to "』", "〔" to "〕")
         val bracketSuffix = brackets.joinToString("|") { (open, close) ->
             Regex.escape(open) + "[^（）()【】\\[\\]「」『』\\r\\n]{1,24}" + Regex.escape(close)
@@ -74,10 +74,10 @@ object ChapterSplitter {
         val label = "(?i:$words)(?:\\s*(?:第\\s*[$KANJI_DIGITS]{1,6}\\s*[章回话話篇節节]|[$KANJI_DIGITS]{1,6}))?" +
             "(?:[上中下](?:篇|部|編|编))?"
         val textStart = "[^（）()【】\\[\\]「」『』\\s\\r\\n]"
-        val subtitle = "(?:\\s*[:：—–\\-·]\\s*$textStart[^\\r\\n]{0,23}|\\s+$textStart[^\\r\\n]{0,23})?"
+        val subtitle = "(?:\\s*[:：—–\\-·]\\s*$textStart[^\\r\\n]{0,${subtitleLimit - 1}}|\\s+$textStart[^\\r\\n]{0,${subtitleLimit - 1}})?"
         val core = "$label(?:\\s*(?:$bracketSuffix)){0,2}$subtitle"
         val wrapped = brackets.joinToString("|") { (open, close) ->
-            val tail = if (open == "【" || open == "[") "(?:\\s*$textStart[^\\r\\n]{0,23})?" else subtitle
+            val tail = if (open == "【" || open == "[") "(?:\\s*$textStart[^\\r\\n]{0,${subtitleLimit - 1}})?" else subtitle
             Regex.escape(open) + "\\s*$core\\s*" + Regex.escape(close) + tail
         }
         return Regex("^\\s{0,6}(?:$core|$wrapped)\\s*$")
@@ -1795,7 +1795,7 @@ object ChapterSplitter {
         return chapterOrderFromTitle(base)
     }
 
-    internal data class FileOrderKey(val order: Int, val family: String, val segment: Int)
+    internal data class FileOrderKey(val order: Int?, val family: String, val segment: Int)
     private val segmentSuffix = Regex("(?:\\(([上中下])(?:篇|部)?\\)|\\[([上中下])(?:篇|部)?\\]|([上中下])(?:篇|部))$")
 
     internal fun fileOrderKey(name: String): FileOrderKey {
@@ -1803,7 +1803,7 @@ object ChapterSplitter {
         val suffix = segmentSuffix.find(base)?.takeIf { isNumberedChapterTitle(base) || isBookendTitle(base) }
         val family = if (suffix != null) base.removeRange(suffix.range).trimEnd() else base
         val segment = suffix?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.let { "上中下".indexOf(it) } ?: -1
-        return FileOrderKey(chapterOrderFromName(name) ?: Int.MAX_VALUE, family, segment)
+        return FileOrderKey(ordinaryChapterSortNumber(base)?.firstOrNull(), family, segment)
     }
 
     /**
@@ -1826,6 +1826,34 @@ object ChapterSplitter {
     /** Compare integer components, so 1.5 precedes 1.10 and both precede 2. */
     internal fun chapterSortNumber(title: String): List<Int>? {
         val normalized = headingText(title)
+        return sortNumberOf(normalized)
+    }
+
+    // Classification of already-created chapters only. It does not add title
+    // boundaries to TXT recognition or replace the existing multilingual grammar.
+    private const val POSITION_SPECIAL_WORDS = "$SPECIAL_WORDS|extra|special|特别篇|特別篇|上架感言"
+    private val positionSpecialTitle by lazy { specialPattern(POSITION_SPECIAL_WORDS, subtitleLimit = 4096) }
+    private val positionSpecialInitials = POSITION_SPECIAL_WORDS.split('|').map { it.first().uppercaseChar().lowercaseChar() }.distinct().joinToString("")
+
+    internal fun ordinaryChapterSortNumber(title: String): List<Int>? {
+        val normalized = headingText(title)
+        if (isPositionSpecial(normalized)) return null
+        return sortNumberOf(normalized)
+    }
+
+    internal fun isPositionPreservingSpecialTitle(title: String): Boolean = isPositionSpecial(headingText(title))
+
+    private fun isPositionSpecial(normalized: String): Boolean {
+        val first = normalized.firstOrNull() ?: return false
+        if (first in "★☆◆◇※") {
+            val inner = headingDecor.matchEntire(normalized)?.groupValues?.get(1)?.trim() ?: return false
+            return positionSpecialTitle.matches(cleanChapterTitle(inner))
+        }
+        return (first.uppercaseChar().lowercaseChar() in positionSpecialInitials || first in "（(【[「『〔") &&
+            positionSpecialTitle.matches(cleanChapterTitle(normalized))
+    }
+
+    private fun sortNumberOf(normalized: String): List<Int>? {
         val match = numberedSortTitle.find(normalized)
         if (match != null) {
             val first = parseNumberToken(match.groupValues[1]) ?: return null
@@ -1833,7 +1861,7 @@ object ChapterSplitter {
                 .takeIf { it.isNotEmpty() }?.split('.')?.map { it.toInt() }.orEmpty()
             return listOf(first) + children
         }
-        return hierarchicalNumber(title) ?: chapterOrderFromTitle(title)?.let { listOf(it) }
+        return hierarchicalNumber(normalized) ?: chapterOrderFromTitle(normalized)?.let { listOf(it) }
     }
 
     internal fun compareChapterNumbers(first: List<Int>, second: List<Int>): Int = compareHierarchy(first, second)
@@ -1942,10 +1970,10 @@ object ChapterSplitter {
         return null
     }
 
-    /** 前置内容：位置固定在正文之前，排到第一章前面 */
+    /** Legacy recognition sentinel; chapter placement is handled separately by ChapterPositionOrder. */
     private val frontMatter = specialPattern(FRONT_WORDS)
 
-    /** 后置内容：位置固定在正文之后，排到最后 */
+    /** Legacy recognition sentinel; this value must not decide a chapter's sorting position. */
     private val backMatter = specialPattern(BACK_WORDS)
 
     private val leadingNumber = Regex("^\\s*([0-9０-９]{1,6})\\s*[\\s._\\-、,，:：~～－—―–]")

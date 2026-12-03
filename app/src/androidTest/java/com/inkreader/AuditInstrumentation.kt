@@ -79,6 +79,11 @@ class AuditInstrumentation : Instrumentation() {
             finish(if (cleaned) code else 0, data)
         }
         try {
+            if (auditArguments?.getString("chapterPositions") == "true") {
+                val report = runBlocking { ChapterPositionChecks.run(this@AuditInstrumentation, isolated,
+                    benchmarkOnly = auditArguments?.getString("benchmarkOnly") == "true") }
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
+            }
             if (auditArguments?.getString("shelfFastScroll") == "true") {
                 results.putString("stream", ShelfFastScrollChecks.run(this, isolated)); finishAudit(-1, results); return
             }
@@ -95,7 +100,8 @@ class AuditInstrumentation : Instrumentation() {
                 val expected = File(source, "expected.json").takeIf { it.isFile }?.let { org.json.JSONObject(it.readText()) }
                 val report = runBlocking { RealCorpusImportChecks.run(isolated, source, expected,
                     auditArguments?.getString("corpusBatch") == "true", auditArguments?.getString("corpusCold") == "true",
-                    auditArguments?.getString("corpusProfile") == "true") }
+                    auditArguments?.getString("corpusProfile") == "true", auditArguments?.getString("corpusHeap") == "true",
+                    auditArguments?.getString("corpusAutomatic") == "true") }
                 results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("importWriteRollback") == "true") {
@@ -110,7 +116,7 @@ class AuditInstrumentation : Instrumentation() {
                 val inputs = (0..1).map { File(targetContext.cacheDir, "resplit-parity-$it.epub") }.filter { it.isFile }
                 val quick = auditArguments?.getString("diagnosticText") == "true"
                 val report = runBlocking { ResplitParityChecks.run(isolated, if (quick) inputs.take(1) else inputs,
-                    auditArguments?.getString("verifyParity") == "true", quick) }
+                    auditArguments?.getString("verifyParity") == "true", quick, auditArguments?.getString("corpusHeap") == "true") }
                 results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("richPipeline") == "true") {
