@@ -85,14 +85,18 @@ object RealCorpusImportChecks {
                 val preview = if (withoutPreview) null else repo.previewImport(listOf(uris[i]), ImportMode.SEPARATE, options, ImportOrder.SELECTION)
                 val previewMs = SystemClock.elapsedRealtime() - startPreview
                 val sampler = if (profile) ImportSampler() else null
+                val allocatedBefore = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
                 val start = SystemClock.elapsedRealtime(); val cpu = android.os.Process.getElapsedCpuTime()
                 val imported = try { repo.importResumable(listOf(uris[i]), ImportMode.SEPARATE, null, options, ImportOrder.SELECTION) { _, _ -> } }
                     finally { sampler?.close() }
                 val elapsed = SystemClock.elapsedRealtime() - start; val cpuMs = android.os.Process.getElapsedCpuTime() - cpu
+                val allocatedAfter = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
                 check(imported.failed.isEmpty() && imported.bookIds.size == 1) { "Corpus import failed: id=${item.getInt("id")}" }
                 val value = snapshot(imported.bookIds.single()).put("id", item.getInt("id"))
                     .put("bytes", item.getLong("bytes")).put("previewMs", previewMs).put("importMs", elapsed).put("cpuMs", cpuMs)
                     .put("encoding", preview?.encoding?.charset?.name())
+                if (allocatedBefore != null && allocatedAfter != null && allocatedAfter >= allocatedBefore)
+                    value.put("allocatedBytes", allocatedAfter - allocatedBefore)
                 if (preview != null) check(preview.estimatedChapters == value.getInt("chapters"))
                 if (withoutPreview) check(repo.recognitionCacheHits == 0) { "Cold import unexpectedly reused a preview" }
                 sampler?.let { value.put("samples", it.report()) }

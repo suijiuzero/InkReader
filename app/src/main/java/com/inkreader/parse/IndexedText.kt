@@ -14,8 +14,19 @@ class IndexedText private constructor(
     private val pages = object : LinkedHashMap<Int, CharArray>(16, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, CharArray>?) = size > 16
     }
+    private fun pageChars(page: Int): CharArray = pages.getOrPut(page) {
+        val count = minOf(8192, length - page * 8192)
+        val bytes = ByteArray(count * 2)
+        input.seek(page * 16384L); input.readFully(bytes)
+        CharArray(count) { i -> ((bytes[i * 2].toInt() and 255) or ((bytes[i * 2 + 1].toInt() and 255) shl 8)).toChar() }
+    }
     fun read(start: Int, end: Int): String {
         require(start in 0..end && end <= length)
+        if (start == end) return ""
+        val page = start / 8192
+        // Most recognition reads are short line prefixes. String copies the
+        // cached characters, so no temporary range array or shared mutable view is needed.
+        if (page == (end - 1) / 8192) return String(pageChars(page), start % 8192, end - start)
         val result = CharArray(end - start)
         readInto(start, end, result, 0)
         return String(result)
@@ -26,12 +37,7 @@ class IndexedText private constructor(
         var position = start
         while (position < end) {
             val page = position / 8192
-            val chars = pages.getOrPut(page) {
-                val count = minOf(8192, length - page * 8192)
-                val bytes = ByteArray(count * 2)
-                input.seek(page * 16384L); input.readFully(bytes)
-                CharArray(count) { i -> ((bytes[i * 2].toInt() and 255) or ((bytes[i * 2 + 1].toInt() and 255) shl 8)).toChar() }
-            }
+            val chars = pageChars(page)
             val offset = position % 8192
             val count = minOf(end - position, chars.size - offset)
             chars.copyInto(target, targetOffset + position - start, offset, offset + count)
