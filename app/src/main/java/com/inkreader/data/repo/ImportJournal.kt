@@ -124,7 +124,7 @@ class ImportJournal(private val context: Context, private val repo: BookReposito
         if (target > 0 && order == ImportOrder.AUTO) {
             if (appending) repo.finishImportOrder(target, inserted)
             else if (options.mode == SplitMode.SMART && uris.count {
-                com.inkreader.parse.ChapterSplitter.ordinaryChapterSortNumber(
+                com.inkreader.parse.FileChapterHints.number(
                     com.inkreader.parse.ChapterSplitter.titleFromFileName(repo.displayName(it).orEmpty())) != null
             } < 2)
                 repo.autoSortChapters(target)

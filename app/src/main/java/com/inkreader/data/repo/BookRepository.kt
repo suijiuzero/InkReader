@@ -539,7 +539,7 @@ class BookRepository(context: Context) {
                 db.updateBookStats(bookId, index, totalChars)
                 if (fileOrder == ImportOrder.AUTO && splitOptions.mode == SplitMode.SMART && index > 1) {
                     val namedFiles = ordered.asSequence().filter {
-                        ChapterSplitter.ordinaryChapterSortNumber(ChapterSplitter.titleFromFileName(displayName(it).orEmpty())) != null
+                        com.inkreader.parse.FileChapterHints.number(ChapterSplitter.titleFromFileName(displayName(it).orEmpty())) != null
                     }.take(2).count()
                     if (namedFiles < 2) {
                         onProgress(appContext.getString(R.string.repo_stage_sort), 0.97f)
@@ -815,7 +815,7 @@ class BookRepository(context: Context) {
                     )
                 )
 
-            parsed.sourceType == SourceType.EPUB || looksLikeRealChapters(parts) ->
+            parsed.sourceType == SourceType.EPUB || com.inkreader.parse.FileChapterHints.keepInnerChapters(fileTitle, parts.map { it.title }) ->
                 parts.map {
                     ChapterSplitter.Part(
                         title = it.title.ifBlank { fileTitle },
@@ -826,12 +826,13 @@ class BookRepository(context: Context) {
 
             else -> {
                 val only = parts.firstOrNull()
-                val title = when {
-                    ChapterSplitter.chapterOrderFromTitle(fileTitle) != null -> fileTitle
-                    only != null && only.title.isNotBlank() -> only.title
-                    else -> fileTitle
+                val title = com.inkreader.parse.FileChapterHints.mergedTitle(fileTitle, only?.title.orEmpty())
+                val body = when {
+                    parts.size == 1 -> parts[0].content
+                    parts.all { ChapterSplitter.isFallbackSectionTitle(it.title) } && parsed.sourceText != null ->
+                        if (options.cleanWatermark) ChapterSplitter.cleanBodyWatermarks(parsed.sourceText) else parsed.sourceText
+                    else -> flatten(parts)
                 }
-                val body = if (parts.size == 1) parts[0].content else flatten(parts)
                 listOf(
                     ChapterSplitter.Part(
                         title = if (options.cleanWatermark) ChapterSplitter.cleanChapterTitle(title) else title,
@@ -861,7 +862,7 @@ class BookRepository(context: Context) {
 
     internal fun orderByFileName(uris: List<Uri>): List<Uri> {
         val names = uris.map { displayName(it).orEmpty() }
-        val numbers = names.map { ChapterSplitter.ordinaryChapterSortNumber(ChapterSplitter.titleFromFileName(it)) }
+        val numbers = com.inkreader.parse.FileChapterHints.numbers(names.map(ChapterSplitter::titleFromFileName))
         val ordinary = uris.indices.filter { numbers[it] != null }
         // Unnumbered book filenames still use the existing alphabetical file-picker policy.
         // Once chapter numbers are available, unnumbered/special chapter files retain anchors.

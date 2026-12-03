@@ -67,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -415,14 +416,24 @@ fun ShelfScreen(
                 ShelfSort.PROGRESS -> R.string.shelf_sort_progress
             })
             val sortDescription = stringResource(R.string.action_sort)
-            Text("$sortLabel ⌄", color = p.textSecondary, fontSize = 13.sp,
-                modifier = Modifier.semantics { contentDescription = sortDescription }
-                    .clip(RoundedCornerShape(12.dp)).clickable { showSortMenu = true }.padding(12.dp))
+            Row(
+                modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = sortDescription }
+                    .clip(RoundedCornerShape(12.dp)).clickable { showSortMenu = !showSortMenu }
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(sortLabel, color = p.accent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                InkIcon(R.drawable.ic_chevron_down, null, tint = p.accent, size = 18,
+                    modifier = Modifier.graphicsLayer { rotationZ = if (showSortMenu) 180f else 0f })
+            }
             DropdownMenu(
                 expanded = showSortMenu,
                 onDismissRequest = { showSortMenu = false },
                 containerColor = p.surfaceHigh,
-                tonalElevation = 0.dp
+                tonalElevation = 0.dp,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.width(224.dp)
             ) {
                 listOf(
                     ShelfSort.RECENT to stringResource(R.string.shelf_sort_recent),
@@ -431,16 +442,28 @@ fun ShelfScreen(
                     ShelfSort.PROGRESS to stringResource(R.string.shelf_sort_progress)
                 ).forEach { (s, label) ->
                     DropdownMenuItem(
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (lib.sort == s) p.accent.copy(alpha = 0.08f) else Color.Transparent),
+                        leadingIcon = {
+                            InkIcon(when (s) {
+                                ShelfSort.RECENT -> R.drawable.ic_timer
+                                ShelfSort.ADDED -> R.drawable.ic_import
+                                ShelfSort.TITLE -> R.drawable.ic_sort
+                                ShelfSort.PROGRESS -> R.drawable.ic_book
+                            }, null, tint = if (lib.sort == s) p.accent else p.textSecondary, size = 22)
+                        },
                         text = {
                             Text(
                                 label,
                                 color = if (lib.sort == s) p.accent else p.textPrimary,
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
+                                fontWeight = if (lib.sort == s) FontWeight.SemiBold else FontWeight.Normal,
                                 fontFamily = FontFamily.SansSerif
                             )
                         },
                         trailingIcon = {
-                            if (lib.sort == s) InkIcon(R.drawable.ic_check, null, tint = p.accent, size = 16)
+                            if (lib.sort == s) InkIcon(R.drawable.ic_check, null, tint = p.accent, size = 20)
                         },
                         onClick = {
                             lib.applySort(s); showSortMenu = false

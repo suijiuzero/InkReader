@@ -99,6 +99,18 @@ class AuditInstrumentation : Instrumentation() {
             if (auditArguments?.getString("shelfFastScroll") == "true") {
                 results.putString("stream", ShelfFastScrollChecks.run(this, isolated)); finishAudit(-1, results); return
             }
+            if (auditArguments?.getString("shelfSort") == "true") {
+                results.putString("stream", ShelfSortChecks.run(this, isolated)); finishAudit(-1, results); return
+            }
+            if (auditArguments?.getString("sourceLabels") == "true") {
+                val report = runBlocking { SourceLabelImportChecks.run(isolated, File(targetContext.cacheDir, "source-label-input.txt")) }
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
+            }
+            if (auditArguments?.getString("fileMerge") == "true") {
+                val packs = listOf("pack5", "pack6").map { File(targetContext.cacheDir, "file-merge-inputs/$it") }.filter { it.isDirectory }
+                val report = runBlocking { FileMergeChecks.run(isolated, packs) }
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
+            }
             if (auditArguments?.getString("seriesFormats") == "true") {
                 val report = runBlocking { SeriesFormatChecks.run(isolated, File(targetContext.cacheDir, "format-inputs")) }
                 results.putString("stream", report.toString(2)); finishAudit(-1, results); return

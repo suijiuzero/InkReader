@@ -200,6 +200,12 @@ object ChapterSplitter {
         val trimmed = raw.trim()
         if (trimmed.length > 200) return trimmed
         var text = HeadingNumbers.canonical(trimmed)
+        // Some TXT exports repeat this source label on every chapter, including 序.
+        // Only unwrap a complete built-in heading, never arbitrary prose after the label.
+        if (text.startsWith("章节目录") && text.getOrNull(4)?.isWhitespace() == true) {
+            val inner = HeadingNumbers.canonical(text.substring(5).trim())
+            if (strong.any { it.matches(inner) }) text = inner
+        }
         repeat(2) {
             val before = text
             headingWrappers.firstOrNull { (open, close) -> text.startsWith(open) && text.endsWith(close) }?.let { (open, close) ->
@@ -570,6 +576,7 @@ object ChapterSplitter {
         val cached = arrayOfNulls<String>(lines.size)
         val ownsStrings = lines is ArrayList<*>
         var cacheBytes = 0
+        var sourceLabelLines: MutableSet<Int>? = null
         val canonical = object : AbstractList<String>() {
             override val size get() = lines.size
             override fun get(index: Int): String {
@@ -577,6 +584,10 @@ object ChapterSplitter {
                 cached[index]?.let { return it }
                 val original = lines[index]
                 val trimmed = original.trim()
+                if (trimmed.startsWith("章节目录") && trimmed.getOrNull(4)?.isWhitespace() == true) {
+                    val labels = sourceLabelLines ?: HashSet<Int>().also { sourceLabelLines = it }
+                    labels += index
+                }
                 val value = if (!mayBeHeading(trimmed)) trimmed else headingText(trimmed)
                 // In-memory source lines already own these strings. Only charge newly
                 // retained text, including representatives read from a disk-backed view.
@@ -593,6 +604,9 @@ object ChapterSplitter {
         }
         val bodyLengths by lazy(LazyThreadSafetyMode.NONE) { trimmedLengthPrefix(lines) }
         val global = chooseTitleLines(lines, canonical, fenced, totalChars, options.mode)
+        val exporterHeads = if (options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE, SplitMode.STRICT_CHAP) &&
+            sourceLabelLines?.let { labels -> global.asSequence().filter { it in labels }.take(3).count() >= 3 } == true)
+            sourceLabeledHeadings(lines, canonical, fenced) else emptySet()
         val regionalHeads = if (options.mode == SplitMode.SMART || options.mode == SplitMode.IN_FILE) {
             regionalTitleLines(lines, canonical, fenced, global, options.mode, volumeLines)
         } else global
@@ -611,7 +625,7 @@ object ChapterSplitter {
             options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE)) UnnumberedTitles.find(lines, fenced, options.reconstructedFirstTitle).toHashSet() else emptySet()
         val selectedStyle = if (series.headings.isEmpty()) regionalCandidates + natural + hierarchy
             else series.headings + regionalCandidates.filter { isBookendTitle(lines[it]) }
-        val regional = selectedStyle.filterNot { it in skippedToc }.distinct().sorted()
+        val regional = (selectedStyle + exporterHeads).filterNot { it in skippedToc }.distinct().sorted()
         val suggestions = if (options.modelSuggestions && options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE))
             HeadingModel.suggest(lines, fenced, (regional + skippedToc).toHashSet()) else emptyList()
         if (regional.isEmpty() && options.forcedHeadingLines.isEmpty() && suggestions.isEmpty())
@@ -620,6 +634,8 @@ object ChapterSplitter {
         val scored = scoreHeadings(lines, canonical, fenced, recovered, bodyLengths, volumeLines).toMutableList()
         for (i in scored.indices) {
             val decision = scored[i]
+            if (decision.line - 1 in exporterHeads) scored[i] = decision.copy(
+                score = maxOf(86, decision.score), reasons = decision.reasons + HeadingReason.NUMBER_SEQUENCE, accepted = true)
             if (decision.line - 1 in natural) scored[i] = decision.copy(
                 score = 74, reasons = decision.reasons + HeadingReason.UNNUMBERED_TITLE)
             if (decision.line - 1 in hierarchy) scored[i] = decision.copy(
@@ -871,6 +887,7 @@ object ChapterSplitter {
     /** A cheap superset of built-in title starts. Custom prefixes bypass this gate. */
     internal fun mayBeHeading(text: String): Boolean {
         val first = text.firstOrNull() ?: return false
+        if (text.startsWith("章节目录") && text.getOrNull(4)?.isWhitespace() == true) return true
         // These dialogue quotes survive NFKC and are not supported heading wrappers.
         if (first in "\"'“”‘’") return false
         if (first in headingInitials || first.isDigit()) return true
@@ -878,6 +895,22 @@ object ChapterSplitter {
         if (first.code > 127 && first !in '\u4E00'..'\u9FFF') return true
         if (text.indexOf('第') in 1..16) return true
         return englishStarts[first.lowercaseChar()]?.any { text.startsWith(it, true) } == true
+    }
+
+    /** Trust a repeated export label only after several real numbered chapters establish it. */
+    private fun sourceLabeledHeadings(lines: List<String>, canonical: List<String>, fenced: BooleanArray): Set<Int> {
+        val candidates = lines.indices.filter { i ->
+            if (fenced[i] || lineCharacters(lines, i) !in 6..84) false else {
+                val text = lines[i].trim()
+                text.startsWith("章节目录") && text.getOrNull(4)?.isWhitespace() == true &&
+                    TITLE_FORBIDDEN_END.indexOf(text.last()) < 0 &&
+                    (i == 0 || lines[i - 1].isBlank()) &&
+                    (i == lines.lastIndex || lines[i + 1].isBlank())
+            }
+        }
+        if (candidates.count { isNumberedChapterTitle(canonical[it]) } < 3) return emptySet()
+        // A compact contents list is still handled by the existing TOC evidence filter.
+        return candidates.toHashSet()
     }
 
     private fun fencedLines(lines: List<String>): BooleanArray {

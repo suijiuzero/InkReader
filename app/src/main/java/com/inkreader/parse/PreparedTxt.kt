@@ -164,10 +164,15 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
     fun units(fileName: String): List<Section> {
         val fileTitle = ChapterSplitter.titleFromFileName(fileName)
         if (options.mode == SplitMode.PER_FILE) return sections.map { it.copy(title = if (options.cleanWatermark) ChapterSplitter.cleanChapterTitle(fileTitle) else fileTitle) }
-        if (options.mode != SplitMode.SMART || sections.size >= 2 && sections.mapNotNull { ChapterSplitter.chapterLevelOrderFromTitle(it.title) }.distinct().size >= 2)
+        if (options.mode != SplitMode.SMART || FileChapterHints.keepInnerChapters(fileTitle, sections.map { it.title }))
             return sections
         val only = sections.firstOrNull() ?: return emptyList()
-        val title = if (ChapterSplitter.chapterOrderFromTitle(fileTitle) != null) fileTitle else only.title.ifBlank { fileTitle }
+        val title = FileChapterHints.mergedTitle(fileTitle, only.title)
+        // Size-only fallback chunks are ranges of one source, not separate paragraphs.
+        // Read the original indexed range rather than injecting separators at artificial cuts.
+        if (sections.size > 1 && plan.headings.isEmpty()) return listOf(Section(
+            if (options.cleanWatermark) ChapterSplitter.cleanChapterTitle(fileTitle) else fileTitle,
+            listOf(Piece(0, text.length)), only.volume))
         return listOf(Section(if (options.cleanWatermark) ChapterSplitter.cleanChapterTitle(title) else title,
             if (sections.size == 1) only.pieces else emptyList(), only.volume,
             children = if (sections.size > 1) sections else null, includeHeadings = sections.size > 1))
