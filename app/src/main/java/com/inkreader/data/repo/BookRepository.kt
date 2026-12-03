@@ -1728,7 +1728,7 @@ class BookRepository(context: Context) {
 
     suspend fun deleteBook(bookId: Long) = bookWrite(bookId) {
         val cover = db.getBook(bookId)?.coverPath.orEmpty()
-        db.deleteBook(bookId).forEach { runCatching { files.deleteChapter(it) } }
+        files.deleteChapters(db.deleteBook(bookId))
         files.deleteCover(cover)
         corrections.clear(bookId)
         undo.clear(bookId)

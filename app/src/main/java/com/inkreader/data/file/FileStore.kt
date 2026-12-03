@@ -10,7 +10,10 @@ import java.util.UUID
  * 数据库只保存文件名与索引，避免大字段拖慢查询。
  */
 class FileStore(context: Context) {
-    companion object { private val mediaGate = Any() }
+    companion object {
+        private val mediaGate = Any()
+        private val atomicSuffixes = arrayOf("", ".bak", ".new")
+    }
     private var mediaDirty = false
     fun <T> withMediaWrite(block: () -> T): T = synchronized(mediaGate) { block() }
 
@@ -45,7 +48,9 @@ class FileStore(context: Context) {
             val bytes = maxOf(file.length(), File(file.path + ".bak").length())
             budget += bytes
             if (bytes > 16L * 1024 * 1024 || budget > 512L * 1024 * 1024) return@withMediaWrite
-            val raw = runCatching { AtomicFile(file).openRead().bufferedReader().use { it.readText() } }.getOrNull() ?: return@withMediaWrite
+            // Sidecars are normally tiny. AtomicFile's sized read preserves backup recovery
+            // without allocating the reader's large byte/character buffers for every chapter.
+            val raw = runCatching { AtomicFile(file).readFully().toString(Charsets.UTF_8) }.getOrNull() ?: return@withMediaWrite
             val references = com.inkreader.parse.RichChapter.decodeImageReferences(raw)
             if (raw.isNotBlank() && references == null) return@withMediaWrite
             live += references.orEmpty()
@@ -151,6 +156,24 @@ class FileStore(context: Context) {
         if (rich.isFile || File(rich.path + ".bak").isFile) mediaDirty = true
         delete(name)
         deleteRich(name)
+    }
+
+    /** Avoid repeated probes/unlinks of absent sidecars in a large, completed book deletion. */
+    fun deleteChapters(names: List<String>) = withMediaWrite {
+        // A small book must not pay for enumerating the whole library directory.
+        val present = if (names.size >= 1024) runCatching { root.list()?.toHashSet() }.getOrNull() else null
+        if (present == null) { names.forEach { runCatching { deleteChapter(it) } }; return@withMediaWrite }
+        fun removeKnown(base: String) {
+            for (suffix in atomicSuffixes) {
+                val entry = if (suffix.isEmpty()) base else base + suffix
+                if (present.remove(entry)) runCatching { File(root, entry).delete() }
+            }
+        }
+        for (name in names) {
+            val rich = richNameOf(name)
+            if (rich in present || "$rich.bak" in present) mediaDirty = true
+            removeKnown(name); removeKnown(rich)
+        }
     }
 
     fun totalSize(): Long =

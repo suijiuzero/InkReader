@@ -66,11 +66,7 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
         if (!options.cleanWatermark) return rawReader(section)
         if (section.length <= 120000) {
             val raw = rawReader(section).use { it.readText() }
-            val clean = ChapterSplitter.cleanBodyWatermarks(raw)
-            // Size splitting preserves every boundary newline. With no removed watermark,
-            // cleaning an individual chunk must not trim a paragraph shared with the next chunk.
-            if (section.chunked && clean == raw.trim()) return java.io.StringReader(raw)
-            return java.io.StringReader(clean)
+            return java.io.StringReader(cleanShortBody(section, raw))
         }
         // Keep the section's own ranges and literal separators. Rebuilding ranges
         // from the entire index duplicates other chapters when boundaries are preserved.
@@ -137,7 +133,29 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
         }
         override fun close() = Unit
     }
-    fun body(section: Section): String = reader(section).use { it.readText() }
+    private fun cleanShortBody(section: Section, raw: String): String {
+        if (!options.cleanWatermark) return raw
+        val clean = ChapterSplitter.cleanBodyWatermarks(raw)
+        // Size splitting preserves boundary newlines when no watermark was removed.
+        return if (section.chunked && clean == raw.trim()) raw else clean
+    }
+    fun body(section: Section): String {
+        if (section.children != null || section.length > 120000) return reader(section).use { it.readText() }
+        // Materialize a bounded leaf once. Going through StringReader.readText() here
+        // used to copy the already-cleaned body and allocate another set of buffers.
+        val raw = if (section.pieces.size == 1) section.pieces.single().let { it.literal ?: text.read(it.start, it.end) }
+        else {
+            val chars = CharArray(section.length); var position = 0
+            for (piece in section.pieces) {
+                ParseCancellation.checkpoint()
+                if (piece.literal != null) piece.literal.toCharArray(chars, position, 0, piece.literal.length)
+                else text.readInto(piece.start, piece.end, chars, position)
+                position += piece.length
+            }
+            String(chars)
+        }
+        return cleanShortBody(section, raw)
+    }
     fun readRange(section: Section, start: Int, end: Int): String {
         require(start >= 0 && end >= start && end <= section.length && end - start <= 120000)
         return readPieces(section.pieces, start, end)

@@ -79,6 +79,10 @@ class AuditInstrumentation : Instrumentation() {
             finish(if (cleaned) code else 0, data)
         }
         try {
+            if (auditArguments?.getString("bookDeletion") == "true") {
+                val report = runBlocking { BookDeletionChecks.run(isolated) }
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
+            }
             if (auditArguments?.getString("chapterPositions") == "true") {
                 val report = runBlocking { ChapterPositionChecks.run(this@AuditInstrumentation, isolated,
                     benchmarkOnly = auditArguments?.getString("benchmarkOnly") == "true") }

@@ -117,7 +117,21 @@ object RealCorpusImportChecks {
                     check(before.getString(field) == value.getString(field)) { "Corpus output changed: id=${item.getInt("id")}" }
                     if (before.has("imageDigest")) check(before.getString("imageDigest") == value.getString("imageDigest") && before.getInt("images") == value.getInt("images")) { "Corpus images changed" }
                 }
-                results.put(value); repo.deleteBook(imported.bookIds.single())
+                val deletionHeap = if (measureHeap) HeapSample() else null
+                val deletionAllocated = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
+                val deletionStart = SystemClock.elapsedRealtime(); val deletionCpu = android.os.Process.getElapsedCpuTime()
+                var deletionMs = 0L; var deletionCpuMs = 0L
+                try {
+                    repo.deleteBook(imported.bookIds.single())
+                    deletionMs = SystemClock.elapsedRealtime() - deletionStart
+                    deletionCpuMs = android.os.Process.getElapsedCpuTime() - deletionCpu
+                } finally { deletionHeap?.close() }
+                check(repo.book(imported.bookIds.single()) == null && repo.chapters(imported.bookIds.single()).isEmpty())
+                value.put("deleteMs", deletionMs).put("deleteCpuMs", deletionCpuMs)
+                deletionHeap?.let { value.put("deleteHeap", it.report()) }
+                val deletionAfter = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
+                if (deletionAllocated != null && deletionAfter != null) value.put("deleteAllocatedBytes", deletionAfter - deletionAllocated)
+                results.put(value)
             }
             return JSONObject().put("passed", true).put("batch", false).put("withoutPreview", withoutPreview).put("books", results)
         } finally { repo.db.close() }

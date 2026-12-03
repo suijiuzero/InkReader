@@ -1,5 +1,15 @@
 # 模拟器测试工具
 
+## 删除书籍与共享资源
+
+```powershell
+adb -s emulator-5554 shell am instrument -w -r -e bookDeletion true com.inkreader.test/com.inkreader.AuditInstrumentation
+```
+
+在隔离存储内创建独立正文文件，保留一本 1,000 章图文书，验证不同规模的删除、共享图片、`.bak`／`.new` 残留、缺失文件、封面／纠错／撤销清理、数据库失败回滚和损坏元数据的保守回收。输出 6 个删除场景的耗时、CPU、累计分配及 5 ms 采样堆峰值；造数和完整性校验不计入删除时间。可使用同一个兼容检查包对照旧、新主包。
+
+`realCorpus` 的单本模式同时输出 `deleteMs`，`corpusHeap=true` 时另外记录 `deleteHeap`。无预览对照必须指定 `corpusCold=true`，并核验原始来源及导入摘要，避免将预览缓存收益当作直接导入提速。完整结果见 [直接导入与删书验证](../../docs/直接导入与删书性能-2026-12-03.md)。
+
 ## 特殊章节位置与排序性能
 
 在任务专用模拟器上，安装同一次兼容构建的主包和测试包后运行：

@@ -307,15 +307,18 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
     }
 
     /** 删除一本书：标记、章节、书籍本身必须一起删掉，避免留下半截数据 */
-    fun deleteBook(id: Long): List<String> {
-        val files = chaptersOf(id).map { it.fileName }.filter { it.isNotEmpty() }
-        inTransaction {
-            val db = writableDatabase
-            db.delete("marks", "book_id=?", arrayOf(id.toString()))
-            db.delete("chapters", "book_id=?", arrayOf(id.toString()))
-            db.delete("books", "id=?", arrayOf(id.toString()))
+    fun deleteBook(id: Long): List<String> = inTransaction {
+        val db = writableDatabase
+        // Read only cleanup keys, in the same write transaction as the removal.
+        val files = db.rawQuery("SELECT file FROM chapters WHERE book_id=? ORDER BY idx ASC", arrayOf(id.toString())).use { c ->
+            val result = ArrayList<String>(c.count)
+            while (c.moveToNext()) c.getString(0)?.takeIf { it.isNotEmpty() }?.let(result::add)
+            result
         }
-        return files
+        db.delete("marks", "book_id=?", arrayOf(id.toString()))
+        db.delete("chapters", "book_id=?", arrayOf(id.toString()))
+        db.delete("books", "id=?", arrayOf(id.toString()))
+        files
     }
 
     private fun bookFrom(c: android.database.Cursor) = Book(
