@@ -6,7 +6,7 @@
 
 - 提 issue 前先搜一下现有 issue（含已关闭的）。
 - 改动较大的（新增格式、改动分页 / 排版引擎、动数据库结构），先开 issue 讨论方案再动手。
-- 本项目**没有 CI**，所以请务必在本地构建通过、并自行验证再提 PR。
+- 本项目有 [GitHub Actions 检查](.github/workflows/android-checks.yml)，覆盖冻结样本、构建、单元测试及 lint；测试 APK 的构建不等于设备验收，提交前仍需在本地验证受影响路径。
 
 ## 本地环境
 
@@ -61,7 +61,7 @@ Windows 使用 .\gradlew.bat。unitTest 是项目自定义的测试发现入口�
 **解析层（`parse/`）**
 
 - 新增格式请接到**统一管线**：`DocumentFormat` / `DocumentParsers` 注册表 → `DocumentParser` → 统一 `ParsedDoc` 结果；导入链路（合并 / 分章 / 排序 / 落盘 / 建库）完全复用，不要在这一层另起分支。
-- **章节识别规则在 [`ChapterSplitter.kt`](app/src/main/java/com/inkreader/parse/ChapterSplitter.kt)，只做增量扩展，不重写已验证的中文规则**；编号统一解析成整数再排序；序章 / 终章 / 番外等特殊章节归类处理，位置不固定的（`幕間 / Interlude`）钉在原位。
+- **章节识别主入口在 [`ChapterSplitter.kt`](app/src/main/java/com/inkreader/parse/ChapterSplitter.kt)，只做有回归依据的增量扩展，不重写已验证的中文规则**；编号按完整层级比较，保留零号、小数幕号、范围和上下篇身份。序章／番外／后记及已确认的无编号章节通过相邻章节身份保留原文位置；有分卷时在卷内处理，手动选择与确认边界优先。规则与限制见 [特殊章节排序](docs/特殊章节锚定排序.md) 和 [1.18.0 分章修复](docs/备份书籍分章修复-2026-12-04.md)。
 - 优先引入**纯 Java、无 so、无 AWT** 的依赖（如 pdfbox-android、commonmark-java），避免包体膨胀与 dex 风险；能用手写解析 + 系统 `XmlPullParser` / `ZipInputStream` 解决的就不要引入库（docx / HTML / EPUB 均为手写）。
 
 **数据层（`data/`）**

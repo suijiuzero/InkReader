@@ -1,12 +1,16 @@
 # Ink Reader — User Guide
 
-For version 1.16.0. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
+For version 1.18.0. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
 
 Returning from a book or a child page restores the previous scroll position, including Settings after opening this guide. Grid and list views remember separate positions. Returning to search keeps the query and result position; closing search and opening it again starts fresh.
 
 ## Shelf home
 
-The home shelf has a Continue reading card for your latest read; the book stays on the shelf too. Choose sorting beside My library, or filter by All, Unread, Reading, Finished, and Groups. The bottom-right + expands New book and Import; tap outside or press Back to collapse it. Group covers adapt to their book count and the current theme.
+Continue reading restores your latest book position; the book stays on the shelf or in its group. The card is hidden without reading history. Beside My library, choose Recently read, Recently imported, By title or By progress; a check marks the selection. Grid/list switching stays at the top, with reading-state and group filters below.
+
+The bottom-right + opens New book, Import and Wi-Fi transfer; tap outside or press Back to close it. Group covers adapt to book count and theme.
+
+Once Continue reading has collapsed and the shelf heading and filters sit beneath the top bar, a right-edge handle appears while a scrollable shelf moves or the handle is dragged, then fades when stopped. Its track starts below the filters and works in grid/list. It also works without a resume card; short, non-scrollable shelves have no handle.
 
 ## Our own heading model (experimental)
 
@@ -30,10 +34,17 @@ TXT preview, separate import, merge, append, custom rules and large-book resplit
 
 ## Quick start
 
-- Tap Import on the shelf, add a book folder, then tap files in your preferred order.
+- Tap + → Import on the shelf, add a book folder, then tap files in your preferred order.
 - Each selected file shows its import position. Expand Expected import order to move, remove or clear files.
 - Continue import, choose separate books or one merged book, and check both file order and chapter splitting.
 - Tap a cover to read. Tap the middle of the page to show or hide the reader bars.
+
+
+## Wi-Fi transfer
+
+Connect phone and computer to the same trusted Wi-Fi. Open shelf + → Wi-Fi transfer → Start service, then open the full token URL shown on the phone in a computer browser (port 8790, including /t/token). Upload files, return to the phone, review pending files and tap the import button to choose book mode, order and splitting. Uploading alone does not add a book to the shelf.
+
+Each service session gets a new token; closing the panel stops it. Traffic is HTTP without TLS. Uploads allow 1 GiB per file, but book parsing still has its 200 MiB limit and other budgets. Pending files are cache, may be reclaimed by Android, and files older than 48 hours are cleaned when opening the panel; keep originals elsewhere.
 
 ## Encoding and recognition details
 
@@ -69,6 +80,15 @@ Only matching files in the current folder are included. The current search filte
 - Recognition includes CJK and English numbering, volumes and special headings such as 最终章（上） and extras. Gap recovery searches only between neighboring headings; missing source chapters are never invented.
 - If automatic splitting is unsuitable, try strict headings, numbered headings, fixed length or a custom prefix/regex and inspect the preview.
 
+
+## Chapter recognition and re-splitting in 1.18.0
+
+- Smart recognition combines filenames and body structure to distinguish single chapters, volumes and multi-chapter files. Zero numbering and some coherent long-title, sequel and after-story patterns are supported. Preview is optional: starting directly still uses the selected rules. Extract ordinary ZIP archives before selecting supported book files.
+- Extras, prologues and afterwords retain relationships with neighboring chapters; existing volumes sort separately. Use Selection order when the exact chosen sequence matters.
+- Duplicate headings separated by image objects, contents entries and closing markers are handled conservatively to avoid empty pseudo-chapters. Closing labels and object markers can remain in the body. Sentence-ending titles and fractional Chinese acts (such as 第1.5幕) require sequence and body evidence; ambiguous prose still needs review.
+- Before re-splitting in chapter management, review mode, encoding, saved manual corrections and preview, and make a full backup for important books. Undo last chapter operation retains one snapshot per book and also replaces later edits to that book.
+- Updating does not silently reorder existing books or invent missing text. EPUB navigation-node counts need not equal exported TXT chapter counts: front matter and volume labels can become body text. Check titles, body and order together.
+
 ## Supported formats
 
 TXT supports common UTF-8/BOM, GBK/GB18030 and UTF-16 encodings. DOCX extracts text and heading styles; convert old DOC files first. Markdown preserves supported text formatting. HTML/HTM/XHTML extracts text without running scripts or loading remote images. EPUB follows its spine reading order.
@@ -77,15 +97,15 @@ PDF extracts text and embedded images; image-only scanned pages are viewable wit
 
 ## Reading and layout
 
-Swipe or tap page edges in paging mode; scroll normally in scroll mode. Reading continues across chapters. Contents includes Chapters and Notes. Drag the progress bar to preview a chapter and release to jump.
+Swipe or tap page edges in paging mode, or scroll continuously across chapters. Tap the center to show or hide controls; Contents includes Chapters and Notes.
 
-Long-press text to extend a selection, highlight, bookmark or annotate. Pull down a whole page to tag it in paging mode. Volume-key paging is optional.
+The whole-book slider previews the target chapter and page within it; release to navigate. Previous/Next chapter still go to chapter starts. While total page counting is incomplete, the app shows a calculating status and resolves the target from its within-chapter position. Font, margin or screen-size changes update pagination and page numbers.
 
-Shelf menu Settings and reader Settings share one global layout: font size, line/paragraph/letter spacing, margins, font, indent, brightness, theme, page mode and animation apply to all books.
+Long-press to extend a text selection, highlight, bookmark or annotate. Pull down a page to tag it in paging mode; volume-key paging is optional. Shelf Settings and reader Settings share global typography, spacing, margins, brightness, theme, reading mode and animation. Backgrounds have separate per-book/global settings.
 
 ## Auto page turn
 
-- Tap the center of the reading area to show the controls, then tap **Auto page turn** above the chapter slider. The gear opens **Auto page turn settings**. Set an interval of **3–60 seconds** and choose **5, 10, 15, 30, 45, 60, or 90 minutes** before stopping, or choose **No timer**.
+- Tap the center of the reading area to show the controls, then tap **Auto page turn** above the progress slider. The gear opens **Auto page turn settings**. Set an interval of **3–60 seconds** and choose **5, 10, 15, 30, 45, 60, or 90 minutes** before stopping, or choose **No timer**.
 - The controls close when auto page turn starts, and the reading header stays visible. A line moves down the page, lightly shading everything above it, including the header. Pages turn with your current setting for slide, cover, fold, or no animation. Scroll mode advances by about one screen. Auto page turn pauses while the app is in the background.
 - Tap **Auto page turn ⌃** in the center of the footer to adjust the timing or select **Stop auto page turn**. The page count and reading percentage are on the left, and the time and battery level are on the right.
 - The phone's status bar hides while you read. It stays visible on the library, settings, and chapter management screens.
@@ -96,7 +116,7 @@ Open Read aloud in the reader to start from the current page or chapter beginnin
 
 - Start the project's Windows voice bridge, keep both devices on the same trusted Wi-Fi, and enter the 16-character pairing code under 电脑语音 (computer voice).
 - A manual private IPv4 address is available if discovery fails. 测试连接 tests the connection; 试听语音 plays a preview through the phone's media output.
-- 选择朗读模型 opens the model picker beside the unpair action. Choose Auto, Xiaoxiao or Nanami and save; cancelling keeps the old choice.
+- 选择朗读模型 opens the model picker beside the unpair action. Choose Auto, Xiaoxiao, Nanami or separately configured Xiaoxiao (cloud) and save; cancelling keeps the old choice.
 - Auto uses Xiaoxiao for Chinese/English and prefers Nanami for Japanese. Nanami must be installed on the computer. Japanese written entirely in kanji may need manual Nanami selection.
 - Preview uses the new model immediately. Stop and restart existing listening to apply a changed model; pause listening before previewing.
 - If the PC is unavailable, the app attempts phone TTS. If the required phone language is unavailable too, listening pauses with a message. Keep the PC awake, signed in and reachable.
@@ -104,17 +124,24 @@ Open Read aloud in the reader to start from the current page or chapter beginnin
 
 Only the current sentence and the next prefetched sentence are sent to the paired PC. LAN traffic uses HTTP without TLS encryption. Use a trusted network. Voice pairing credentials are excluded from system backup. Some computer-voice controls currently retain Chinese labels.
 
+
+## Optional Xiaoxiao cloud voice
+
+The model picker also offers Xiaoxiao (cloud). Configure the Azure Speech key and region on the PC's local voice page, then save this model on the phone and test it. Stop and restart current read-aloud to apply the model.
+
+Local Xiaoxiao/Nanami need installed PC voices. The cloud option needs PC Internet access and sends the current and next prefetched sentence to configured Azure Speech. Configure its key on the PC, not in the phone's pairing-code box. The phone–PC connection remains pairing-protected LAN HTTP without TLS; use a trusted network.
+
 ## Management, search and export
 
 Shelf groups and title/author search are supported. Each book belongs to at most one group. Chapter management supports adding, editing, moving, merging, splitting, deleting, sorting, re-splitting and appending files; review the target and preview before confirming.
 
 Inside a group, touch and hold a book to start selecting. Tap “Move to Another Group,” then “New group.” Enter a name and tap “Create” to move the selected books into the new group.
 
-In chapter management, choose “Auto-sort chapters” from the top-right menu to sort by chapter numbers in titles. Gaps in numbering are fine. Each volume sorts separately, unrecognized titles stay in place, and annotations and reading position follow their chapters.
+In chapter management, Auto-sort chapters compares full chapter numbers within each existing volume. Extras, prologues, afterwords and confirmed unnumbered chapters retain relationships with neighboring chapters. Annotations and reading position follow their chapters.
 
 The editor autosaves after about 1.2 seconds of inactivity and waits for a save before returning. Forcibly killing the process immediately after typing can lose the latest unsaved input.
 
-Full-text search jumps to matching text. Large-book parsing, page counting and search take time. Whole-book or chapter export produces UTF-8 BOM + CRLF TXT without private annotations. A share copy may remain available if writing to Downloads fails.
+Full-text search navigates to matches; large-book parsing and counting take time. Export a book or chapter as TXT, EPUB, DOCX or PDF. TXT uses UTF-8 BOM + CRLF and image placeholders; the other formats retain illustrations. Reading exports exclude private notes, bookmarks and progress. Use a full library backup for recovery.
 
 ## Troubleshooting and data
 
@@ -160,7 +187,11 @@ Settings offers an optional local log, off by default. It keeps up to 200 loadin
 - Whole-book and single-chapter export offers TXT, EPUB, DOCX and PDF. TXT is UTF-8 BOM/CRLF with image placeholders. The other formats retain illustrations and chapter headings; EPUB has a table of contents, DOCX is editable and PDF has fixed pages. Files are newly laid out, not copies of the source layout. Export can be cancelled; large PDFs need additional time and storage.
 - Export uses a temporary snapshot so later edits do not change it. It attempts to save in Downloads and also offers sharing. Reading exports exclude bookmarks, notes and progress. Complete backups include illustrations and require a current app to restore the new image-capable format.
 
-Default covers offer six locally generated designs: classic, modern, minimal, cosmic, ink landscape and vintage. Open the chapter management menu → Design default cover to preview a style, choose a palette or try another cover, then save. The composition and palette stay stable after renaming, theme changes and backup restore. Imported image covers remain unchanged; restore the default cover before designing it. New backups include cover designs and require the updated app to restore; older backups remain supported.
+## Generated cover designs
+
+Default covers offer twelve offline designs: classic, modern, minimal, cosmic, ink landscape, vintage, moonlit sea, bamboo breeze, floral letter, geometry, future passage and snowy pines. Open chapter management → Design default cover, preview a style, choose one of four palettes or shuffle, then save.
+
+Designs remain stable after renaming, theme changes and backup restore; adding styles does not change older books automatically. Imported image covers stay unchanged; restore the default cover before editing its design. New backups include cover designs; older backups remain supported.
 
 ## Reading backgrounds
 

@@ -1,131 +1,104 @@
 # 墨阅 · Ink Reader
 
-支持离线阅读的安卓电子书阅读器，可选连接局域网 Windows 电脑朗读。
-An Android e-book reader with offline reading and optional paired LAN computer voices.
+本地阅读、整理书籍与批注的安卓电子书阅读器。支持离线使用，可选开启 Wi-Fi 传书或配对电脑朗读。
+An Android reader for local books and annotations, with optional Wi-Fi transfer and paired computer voices.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-brightgreen.svg)](https://developer.android.com/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0-purple.svg)](https://kotlinlang.org/)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
-[![Version](https://img.shields.io/badge/version-1.16.0-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.18.0-orange.svg)](CHANGELOG.md)
 
 [简体中文](#简体中文) ｜ [English](#english)
 
 ## 简体中文
 
-墨阅不需要账号，没有广告。书籍解析、阅读、批注与进度保存在本机；电脑语音是需要单独配对启用的可选功能。界面及应用内使用说明支持简体中文、English、日本語；部分电脑语音操作仍使用中文标签。
+当前版本 **1.18.0（versionCode 72）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
 
 ### 主要功能
 
-- **中文重点来源评估**：第三批增加 32 份作品／选集书源，其中 24 份中文、96 个案例；独立标注 237 个标题和 707 个正文块，来源及边界见 [样本说明](tests/fixtures/real-source-v3/README.md)。
-- **本机体验记录**：设置中可选开启，默认关闭；最多保留 200 条数值耗时，可导出、清空，不记录书名、正文、搜索词或配对信息，不自动上传。
-- **六种格式**：TXT、DOCX、Markdown、PDF、HTML、EPUB。支持常见编码、文档标题结构和部分 Markdown 排版；支持内嵌图片与扫描页看图，不做 OCR，不完整复刻原页面版式。
-- **编码与预览纠错**：TXT 支持 UTF 系列、GB18030、Big5、Shift-JIS 和 EUC-JP 自动比较；单个 TXT 可切换编码、核对文字、查看识别疑点；全书校对可分页搜索标题、跳转原文行并增删分章点，原文字保留。
-- **自有标题模型（实验）**：从项目标注数据训练的离线分类器，单个 TXT 的智能导入／重新分章可开启；额外候选只进入全书校对，手动确认才分章。训练、再训练及评估见 [模型说明](docs/1.16.0-自有章节模型.md)。
-- **无编号篇名（可选）**：TXT 导入或重新分章的智能模式可开启「识别无编号篇名」，按短标题、留白和正文长度识别中文短篇／散文集；默认关闭，有编号章节优先，推测结果请先预览校正。
-- **章节识别**：扩展多语言章标签、Unicode 十进数字、保守的纯数字标题及中途格式切换；合章按完整编号范围查漏，保留原始标题，不生成不存在的正文。
-- **单书纠错记忆**：单 TXT 的手动调整可记忆（最多一万处）；重分章可沿用、关闭或清除，标题和附近正文改变或有歧义时跳过，不跨书套用。
-- **TXT 磁盘处理**：预览、独立成书、多文件合并、追加及大书重分章共用磁盘索引；支持自定义规则，完整源字节核验后复用快照。其他格式沿用对应解析器。
-- **暂停与恢复导入**：逐文件事务和完成凭据同步提交；重启后跳过已完成文件。源文件失效会报告错误，已完成内容保留。
-- **完整备份与分章撤销**：备份正文、样式、批注、进度、封面、分组、识别记忆和阅读设置；恢复添加副本。合并、拆章及重分章保留最近一次完整快照，跨重启可撤销。
-- **搜索与页数缓存**：按块搜索并核验实际子串，磁盘索引排除确定不匹配的章节；全书页数按正文和排版签名缓存。
-- **按实际选择顺序导入**：文件旁实时编号，底部可调整。无编号散篇可组合「合并为一本书」＋「每个文件作为一章」＋「按选择顺序」。智能排序仍可选。
-- **文件夹首页**：添加多个授权目录，跨目录保留选择；长按首页卡片多选移出入口，源文件不删除。
-- **长按文件批量选择**：从当前文件正向／反向、全列表正向／反向，或指定两个文件选择含两端的范围；按当前搜索和显示顺序处理，跳过子文件夹，已有队列不重排。
-- **阅读与管理**：连续跨章、左右翻页／上下滚动、四种翻页动画、五种主题、全局排版、音量键翻页、批注、整页标签、分组、封面、搜索、编辑、合并与拆章。
-- **听书**：手机系统 TTS，或同一可信局域网内的电脑语音；可选自动、晓晓、七海，支持连接测试与试听。悬浮播放条避让阅读工具栏，不推高正文。
-- **TXT 导出**：整本／单章导出 UTF-8 BOM、CRLF 文本，下载或分享；不包含私人批注，不等于完整书库备份。
+- **书架与封面**：继续阅读、网格／列表、书名／作者搜索、阅读状态筛选与分组。「我的书架」旁可按最近阅读、最近导入、书名或进度排序；「＋」展开新建、导入与 Wi-Fi 传书。分组封面按书籍数量排布，默认书籍封面提供十二种离线构图、四组配色。
+- **六种格式**：TXT、DOCX、Markdown、PDF、HTML、EPUB；支持常见编码、文档标题和嵌入图片。扫描 PDF 可按页看图，不做 OCR，不完整复刻原页面版式。
+- **导入与分章**：独立成书、合并、追加、智能排序或按选择顺序；结合文件名与正文判断结构。TXT 支持编码预览、识别疑点、全书校对及手动纠错记忆。无编号篇名识别与自有模型辅助默认关闭。
+- **复杂章节**：零号章节、合章范围、部分连续长标题及小数幕号；修复重复标题、目录条目和结束标记造成的伪空章。番外、序章、后记等通过相邻章节关系保留原文位置；已有分卷分别排序，手动确认优先。
+- **大书与恢复**：TXT 预览、导入、合并、追加及大书重分章共用磁盘索引。导入可收起到书架、暂停与恢复；重分章、合并与拆章可撤销最近一次操作。
+- **阅读与定位**：连续跨章、翻页／滚动、四种翻页动画、音量键、自动翻页、目录、全文搜索与批注。整书进度条预览目标章及章内页码，松手定位；上一章／下一章仍跳到章首。
+- **主题与插图**：五套主题，纯色、八种离线纹理及自定义背景；可调浓度、模糊和裁剪，支持单书／全局设置，不影响分页。图片可放大、缩放、保存、跨章浏览，返回正文时定位到当前图片。
+- **听书与导出**：手机系统 TTS、配对 Windows 电脑的本地晓晓／七海，以及可选晓晓云端。整本／单章导出 TXT、EPUB、DOCX、PDF，后三者保留插图；完整书库备份另用 `.inkbackup`。
 
-### 上手与边界
+### 快速开始
 
-书架「导入」→ 添加小说文件夹 → 按顺序点选或长按批量选择 → 核对预计次序 → 继续并选择导入／分章方式。选文件页的「*」仅是文件夹首页，与书架首页不同。
+1. 书架右下角「＋」→ 导入，添加小说文件夹并授予读取权限。
+2. 点选或长按批量选择，展开「预计导入次序」核对。
+3. 继续导入，分别确认各自成书／合并、文件顺序和分章方式。复杂书源可先查看识别与疑点，也可直接开始。
+4. 点击封面阅读；点正文中央呼出工具栏，进入目录、主题、朗读或搜索。
 
-单文件超过 200 MiB、TXT 索引超过 50 万行会拒绝导入，压缩文档另有解压预算；更小的复杂文档也可能受内存或损坏影响。扫描 PDF 可看图，不做 OCR；旧 DOC、MOBI、AZW3 不在当前格式列表中。大型书籍识别和后台全书页数统计需要时间，大书重分章按磁盘范围处理，仍受源文件、行数、临时存储和批注端点预算约束；超大单章阅读及非 TXT 解析仍可能受内存限制。
+无编号且正文无标题的散篇，可选「合并为一本书」＋「每个文件作为一章」＋「按选择顺序」。普通 ZIP 请先解压，再选择其中受支持的书籍文件。Wi-Fi 上传后仍需在手机确认导入。详细操作见 [使用说明](docs/使用说明.md)。
 
-电脑语音需要 Windows 本地音色、电脑保持唤醒，并与手机互通。自动模式中文／英文用晓晓，日语优先七海；电脑需安装对应音色。只发送当前与下一句至配对电脑，LAN 使用 HTTP、没有 TLS 加密，请在可信网络使用。[电脑端说明](tools/natural-voice/README.md)
+### 能力与数据边界
 
-Android 系统备份／换机迁移可能包含书籍、笔记、进度和封面，取决于系统设置；配对凭据排除在备份之外。设置页可手动创建 `.inkbackup` 完整备份；恢复校验通过后添加书籍副本并恢复阅读设置，不覆盖原书。电脑配对、目录授权和未完成导入任务不包含在此备份中。卸载或清除应用数据前请把备份另存到应用之外。
+- 单个源文件最多 **200 MiB**，TXT 索引最多 **50 万行**；压缩文档另有解压和图片预算。大书识别、重分章、搜索和全书页数统计需要时间，低于大小上限也不保证任意复杂文件均可处理。
+- 识别依赖原文结构，不保证任意书源都正确；升级不会自动重写已有书籍的章序。重新分章前核对预览，重要内容先做完整备份。
+- 阅读导出不包含私人批注和进度；TXT 不保存可恢复的图片内容。完整备份保存正文、样式、批注、进度、封面、分组、背景、识别记忆及阅读设置，恢复添加副本；重复恢复可能产生重复书籍。
+- 电脑配对、目录授权、导入任务和性能缓存不在完整备份中。相同签名覆盖安装保留数据；卸载或清除数据前，把备份另存到应用之外。Android 系统备份由系统控制，电脑配对凭据排除在系统备份之外。
+- 本地阅读无需开启联网功能。Wi-Fi 传书及电脑语音的手机—电脑连接使用带口令／配对的局域网 HTTP，无 TLS，请使用可信网络。主动选择「晓晓（云端）」后，电脑会将当前及预取下一句发送至配置的 Azure Speech 服务，需要电脑联网；本地音色不走这条云端路径。
 
-### 构建与验证
+### 1.18.0 验证记录
 
-需要 JDK 17、Android SDK platform 34，Android Studio 可选。项目使用 Gradle Wrapper；SDK 路径写入本机 `local.properties`，不要提交。
+本轮通过 413 项单元测试、17 组模拟器检查及 54 份本地备份的 108 次直接／预览后导入；七份重点样本另核对重分章、撤销、批注和位置。私人书籍及原始运行记录保留在本地。
+
+四份固定 TXT 的同机直接导入对照为合计平均 **26.910 → 27.716 秒（+3.00%）**，本轮准确性修复仍有耗时开销，不宣称各种格式普遍提速。口径及未覆盖范围见 [分章修复与验证](docs/备份书籍分章修复-2026-12-04.md)。更早的测量按各自提交与设备解释。
+
+### 构建与文档
+
+需要 JDK 17、Android SDK platform 34；Android Studio 可选。SDK 路径写入本机 `local.properties`，不要提交。
 
 ```bash
 ./gradlew :app:unitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
 # Windows: .\gradlew.bat 后接相同任务
+adb devices
 adb -s DEVICE_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`DEVICE_SERIAL` 用 `adb devices` 查询并替换。相同签名的覆盖安装保留数据；不要为了更新先卸载。中文工程路径已配置 `android.overridePathCheck=true`。发布任务必须配置正式签名，不会静默回退 debug 签名。
-
-1.15.0 加强进度保存和字号／布局位置恢复，新增可选本机耗时记录，扩展西文章标题。第二批独立于解析输出的真实来源样本为 8 部作品、7 种语言、24 个案例，来源、冻结指纹及能力限制见 [样本说明](tests/fixtures/real-source-v2/README.md)。
-
-1.14.2 修复返回书架、设置及其他列表页时丢失滚动位置；搜索返回保留关键词，网格／列表分别记住位置。200 项 JVM 与 9 项模拟器导航检查通过，专项核对条目坐标、两种返回操作、关闭后重开搜索和保存状态的序列化恢复。
-
-1.14.1 复审修复失败重试顺序、跨章批注截断、空章节合并越界、原子备份恢复和已有空书被误删等问题，并补充任务锁与重排参数保护。200 项 JVM、最终包两轮 228 项安卓检查通过；实际界面复验前项失败后继续的选择顺序。原 396 本书、1089 章、1101 个正文／样式文件和三组设置与测试前一致。详见 [1.14.1复审验证](docs/1.14.1-复审修复与验证.md)；全书校对、备份、恢复及性能工作的初始测量见 [1.14.0记录](docs/1.14.0-全书校正与可靠性升级.md)。GitHub 自动检查覆盖冻结样本、构建、回归及静态检查，远端状态以对应提交的 Actions 为准。
-
-
-上一版 1.13.0 通过 185 项 JVM 回归、最终包两轮全套模拟器检查及第三轮界面复验，共225项有效安卓检查。新增64份冻结标注，开发40／留出24，132个预期标题；旧24份／81标题和154份语料继续核对，原15项识别限制在这些固定样本上归零，3份空内容仍拒绝。另核对约12 MB／400章实际导入、1050万字符和千文件压力；原书库与正文校验值保持一致。具体指标、首次留出结果、早期失败与限制见 [1.13.0验收记录](docs/1.13.0-多语言分章与磁盘导入验收.md)。
-
-### 文档与结构
+替换实际设备序列号。发布构建须配置正式签名，不会静默回退 debug 签名。GitHub Actions 检查冻结样本、构建、单测与 lint；构建测试 APK 不等于运行模拟器测试，远端结果以对应提交的 Actions 为准。
 
 | 文档 | 内容 |
 | --- | --- |
-| [使用说明](docs/使用说明.md) | 当前导入、顺序、批量选择、章节、朗读、数据与限制 |
-| [更新日志](CHANGELOG.md) | 逐版本变更 |
-| [贡献指南](CONTRIBUTING.md) | 构建、签名、模拟器检查与提交约定 |
-| [审计与压力结果](docs/1.11.23-全面审计与模拟器压力测试.md) | 复现问题、修复、测量及未覆盖范围 |
-| [测试工具](tools/testing/README.md) | 样本、明确的模拟器目标与运行前置条件 |
-| [电脑语音](tools/natural-voice/README.md) | 配对、本地音色、日语模型与安全边界 |
+| [使用说明](docs/使用说明.md) | 导入、书架、阅读、背景、分章、朗读、导出与恢复 |
+| [更新日志](CHANGELOG.md) | 当前版本与历史变更 |
+| [贡献指南](CONTRIBUTING.md) | 构建、签名、文档同步和提交约定 |
+| [测试工具](tools/testing/README.md) | 测试入口、样本与设备前置条件 |
+| [电脑语音](tools/natural-voice/README.md) | 本地音色、可选云端、配对与连接 |
+| [自有标题模型](docs/1.16.0-自有章节模型.md) | 实验模型、训练与能力边界 |
 
-主要代码在 `app/src/main/java/com/inkreader/`：`data/` 负责 SQLite、正文文件、偏好、导出和文件选择草稿，`parse/` 统一解析，`tts/` 负责语音，`ui/` 为 Compose 界面。应用内三语说明位于 `app/src/main/assets/help/`。PDF 使用 pdfbox-android，Markdown 使用 commonmark-java；DOCX、HTML、EPUB 的主要读取逻辑使用系统 XML／ZIP 与项目代码。
+主要代码在 `app/src/main/java/com/inkreader/`；应用内三语精简说明在 `app/src/main/assets/help/`。历史审计是对应版本的记录，不代表所有当前设备均通过。
 
 ## English
 
-Ink Reader reads local books without accounts or ads. Reading, annotations and progress stay on-device. A paired Windows PC on a trusted LAN can optionally synthesize speech. The interface and built-in guide support Chinese, English and Japanese; some computer-voice controls currently retain Chinese labels.
+Current version: **1.18.0 (versionCode 72)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
 
 ### Features and workflow
 
-- Version 1.15.0 coalesces reading-progress writes, protects text anchors during reflow, and offers an optional bounded local timing log. It is off by default, excludes book titles/text/queries/pairing data, and never uploads automatically. A second frozen corpus covers 8 real works, 7 languages and 24 cases; arbitrary unnumbered headings remain a separately measured capability limit.
-- TXT, DOCX, Markdown, PDF, HTML and EPUB; common encodings and structured headings, supported Markdown formatting, no OCR or full original-page reproduction.
-- TXT encoding ranking for UTF, GB18030, Big5, Shift-JIS and EUC-JP; a single TXT can override the codec, inspect an excerpt and uncheck displayed boundaries without losing the source text.
-- Expanded native chapter labels, Unicode decimal digits, conservative bare numerals and mid-book style changes. Combined chapters use number ranges; source titles remain intact and missing content is never invented.
-- Whole-book paged correction can search headings, jump to source lines and add/remove boundaries; up to 10,000 explicit choices can be remembered per book. Resplit can reuse, disable or forget it; exact title/context matches are required, ambiguous or changed text is skipped.
-- TXT preview, separate import, merge, append, custom rules and large-book resplitting use disk ranges. Complete source bytes are checked before cache reuse. Indexes are limited to 500,000 lines; source size, temporary storage and annotation endpoints are bounded. Non-TXT parsing and very large individual chapters can still be memory-limited.
-- Imports can pause and resume with per-file completion receipts committed atomically with chapters, so completed files are skipped after restart.
-- Full `.inkbackup` archives preserve books, styles, annotations, progress, covers, groups, recognition memory and reading settings. Restore adds copies and restores reading settings; PC pairing, directory grants and pending jobs are excluded. Merge/split/resplit retain one persistent undo snapshot per book.
-- Streamed exact substring search uses a disk candidate filter; whole-book page counts are cached by source and layout identity.
-- Live numbered file selection across authorized folders, editable import order, and batch selection forward/backward, all visible files or an inclusive two-file range. Existing selections stay in order; subfolders are excluded.
-- Choose Selection order to avoid filename/chapter reordering. For untitled scattered files, combine Merge into one book, One chapter per file and Selection order.
-- The file picker's * Folder home is separate from the shelf. Holding its cards allows multiple shortcut removal without deleting source files.
-- Cross-chapter reading, paging/scrolling, themes, global layout, annotations, groups, search and chapter editing. TXT exports exclude private annotations and are not a full-library backup.
-- Phone TTS or optional local PC voices: Auto, Xiaoxiao and Nanami. Auto prefers Nanami for Japanese; install the corresponding voice on the PC. The floating player avoids reader controls without resizing the text page.
+- Import TXT, DOCX, Markdown, PDF, HTML or EPUB, including supported embedded illustrations and scanned PDF page images. There is no OCR or full original-layout reproduction.
+- Continue reading from the shelf, use grid/list and filters, or sort beside My library. The bottom-right **+** opens New book, Import and Wi-Fi transfer. Generated covers offer twelve designs and four palettes; group covers adapt to book count and theme.
+- Import separately, merge or append. Selection order preserves the chosen sequence; smart recognition combines filenames and body structure. TXT offers encoding review, whole-book correction and saved manual boundaries. Unnumbered-title detection and the experimental local model are opt-in.
+- Rules cover zero numbering, ranges, special chapters and evidence-backed fractional acts. Special chapters retain relationships with neighboring chapters; sorting works within existing volumes. Manual choices take priority.
+- Page or scroll across chapters, search, annotate and listen. The whole-book slider previews a chapter and its page; Previous/Next chapter still go to chapter starts. The image viewer supports zoom, saving and cross-chapter navigation, returning to the selected illustration.
+- Five themes, eight offline textures, plain and custom backgrounds, with per-book/global settings that do not change pagination. Import can run behind a compact shelf panel, pause and resume. Chapter operations retain one undo snapshot.
+- Export TXT, EPUB, DOCX or PDF, or create a separate `.inkbackup` for library recovery.
 
-Open Import, add a book folder, select files, inspect the expected order, then confirm import and splitting options. Sources over 200 MiB are rejected; smaller complex or damaged documents can also exceed practical limits. Scanned PDFs can be viewed as page images without OCR. Old DOC, MOBI and AZW3 are not supported.
+Start from **+ → Import**, grant folder access, select files, review their expected sequence and confirm splitting separately from file order. For untitled scattered files, use Merge + One chapter per file + Selection order. Extract ordinary ZIP archives first. Wi-Fi uploads still require import confirmation on the phone.
 
-Computer speech sends only the current sentence and next prefetched sentence to the paired PC over HTTP without TLS. Keep the PC awake and reachable on a trusted network. Android backup/device transfer may include books, annotations, progress and covers; voice credentials are excluded. Uninstalling or clearing data removes the local library.
+### Limits, voices and verification
 
-### Build and documentation
+Sources are limited to **200 MiB**, indexed TXT to **500,000 lines**, with additional archive, image and temporary-space budgets. Recognition can remain ambiguous; updating the app does not silently reorder existing books. Full backups restore copies and reading settings; reading exports exclude private annotations and progress. Back up outside the app before uninstalling or clearing its data.
 
-JDK 17 and Android SDK platform 34 are required. Run the Gradle tasks above, or use `gradlew.bat` on Windows. Debug APK: `app/build/outputs/apk/debug/app-debug.apk`. Use an explicit device serial for installation. Release tasks require a configured release keystore.
+Wi-Fi transfer and paired Windows voices use token/pairing-protected LAN HTTP without TLS. Use a trusted network. Local computer voices use installed Xiaoxiao/Nanami. Separately configured **Xiaoxiao (cloud)** requires Internet access on the PC and sends the current and next prefetched sentence to Azure Speech. Pairing credentials are excluded from Android system backup and library backup.
 
-Version 1.14.2 preserves scroll positions when returning to the shelf, Settings and other list pages. Search retains its query on return, and grid/list views remember separate positions. Nine emulator navigation checks verify item bounds, both back actions, fresh search and serialized state restoration; 200 JVM checks also pass.
+The 1.18.0 checks include 413 unit tests, 17 emulator groups and 108 direct/after-preview imports from 54 private backup inputs. Four fixed TXT inputs averaged **26.910 → 27.716 seconds (+3.00%)** on one emulator; this accuracy update is not a general speedup claim. See [verification and limits](docs/备份书籍分章修复-2026-12-04.md). Private books, APKs and raw local results are not committed.
 
-Version 1.14.1 fixes retry ordering, crossing annotation loss, empty-chapter offsets, AtomicFile recovery and unintended deletion of an existing empty book. It passes 200 JVM checks and 228 Android checks in two final-package rounds, plus an actual file-picker failure/retry scenario. The original library, file hashes and preferences remain unchanged. See the [1.14.1 audit](docs/1.14.1-复审修复与验证.md) and [initial 1.14.0 measurements](docs/1.14.0-全书校正与可靠性升级.md), including the remaining software-rendering frame-time limit. GitHub checks frozen inputs, regression, APK builds and lint after push; consult the commit’s Actions for its remote result.
-
-
-The previous version 1.13.0 passes 185 JVM checks and 225 final Android checks, including two complete suite rounds and a third UI round. The new frozen corpus has 40 development and 24 holdout files with 132 expected headings; the older 24-file / 81-heading gold set and 154-file corpus also pass, including the previous 15 recognition probes. Three empty inputs remain rejected. Real 400-chapter TXT import, large-text and thousand-file stress runs preserve expected content, and the original library remains intact. This is authored test data, not third-party blind labelling or proof for every book. See the [audit report](docs/1.13.0-多语言分章与磁盘导入验收.md) for first-holdout results, earlier failures, measurements and limits.
-
-See the [manual](docs/使用说明.md), [changelog](CHANGELOG.md), [contributing guide](CONTRIBUTING.md), [test tools](tools/testing/README.md) and [PC voice setup](tools/natural-voice/README.md). The full repository manual is separate from the localized guides packaged in the APK.
+Build with JDK 17, Android SDK 34 and the Gradle tasks above. Install with an explicit device serial; same-signature replacement preserves data. Release tasks require a release keystore. See the [manual](docs/使用说明.md), [changelog](CHANGELOG.md), [contributing guide](CONTRIBUTING.md), [test tools](tools/testing/README.md) and [PC voice setup](tools/natural-voice/README.md).
 
 ## License
 
 [Apache-2.0](LICENSE). Third-party components retain their respective licenses.
-
-1.15.2 adds opt-in detection of unnumbered Chinese story/essay titles for TXT in smart splitting mode. Review inferred headings before import or resplitting; arbitrary prose cannot always be distinguished from a title. See [verification notes](docs/1.15.2-无编号篇名识别.md).
-
-## 当前工作区更新（待发布）
-
-支持导入进度收起到书架后台运行；改进大 TXT 的扫描、清理和保存反馈。修复 DOCX 普通样式误识别、单文件正文重复及 TXT 相邻重复章标题。增加 DOCX／EPUB／HTML 内嵌图片、PDF 提取图片与扫描页看图，以及放大、缩放和含图片备份。
-
-整本及单章导出可选 TXT、EPUB、DOCX、PDF，后三者保留插图；导出使用临时内容快照并可取消。详见 [使用说明](docs/使用说明.md)。功能的资源限制与 OCR、外部图片、复杂版式边界同样适用。发布徽章仍对应已发布版本。
