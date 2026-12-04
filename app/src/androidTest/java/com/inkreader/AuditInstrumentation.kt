@@ -111,6 +111,10 @@ class AuditInstrumentation : Instrumentation() {
                 val report = runBlocking { FileMergeChecks.run(isolated, packs) }
                 results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
+            if (auditArguments?.getString("jointStructure") == "true") {
+                val report = runBlocking { JointStructureChecks.run(isolated) }
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
+            }
             if (auditArguments?.getString("seriesFormats") == "true") {
                 val report = runBlocking { SeriesFormatChecks.run(isolated, File(targetContext.cacheDir, "format-inputs")) }
                 results.putString("stream", report.toString(2)); finishAudit(-1, results); return

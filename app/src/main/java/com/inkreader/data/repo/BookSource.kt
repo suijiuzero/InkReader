@@ -14,7 +14,7 @@ import java.security.MessageDigest
 
 /** Rebuild current library text while retaining metadata boundaries and body coordinates. */
 class BookSource(val file: File, val starts: IntArray, val lengths: IntArray, val fingerprint: String,
-    val headingOrdinals: Set<Int> = emptySet()) : Closeable {
+    val headingOrdinals: Set<Int> = emptySet(), val headingVolumes: Map<Int, String> = emptyMap()) : Closeable {
     override fun close() { file.delete() }
     companion object {
         private fun checkpoint() { if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException() }
@@ -24,9 +24,14 @@ class BookSource(val file: File, val starts: IntArray, val lengths: IntArray, va
             for (i in title.indices) { if (c < 0 || c.toChar() != title[i]) return@use false; c = reader.read() }
             true
         }
+        fun trustedStructure(book: com.inkreader.data.model.Book, chapters: List<Chapter>): Boolean =
+            book.sourceType == com.inkreader.data.model.SourceType.EPUB ||
+                book.sourceType == com.inkreader.data.model.SourceType.MERGED && chapters.size > 1 &&
+                chapters.all { it.sourceName.isNotBlank() && !ChapterSplitter.isFallbackSectionTitle(it.title) }
+
         fun preserveStructure(book: com.inkreader.data.model.Book, chapters: List<Chapter>): Boolean =
             com.inkreader.parse.ReconstructedHeadings.canPreserve(chapters.map { it.title },
-                book.sourceType == com.inkreader.data.model.SourceType.EPUB)
+                trustedStructure(book, chapters))
 
         fun create(root: File, bookId: Long, chapters: List<Chapter>, files: FileStore,
             preserveStructure: Boolean = false): BookSource {
@@ -38,6 +43,7 @@ class BookSource(val file: File, val starts: IntArray, val lengths: IntArray, va
             val writer = DigestOutputStream(output, digest).writer(Charsets.UTF_8)
             var position = 0
             val headings = HashSet<Int>()
+            val volumes = HashMap<Int, String>()
             val counter = com.inkreader.parse.ReconstructedHeadings.Counter()
             fun append(text: String) { writer.write(text); position += text.length; if (preserveStructure) counter.append(text) }
             try {
@@ -47,6 +53,7 @@ class BookSource(val file: File, val starts: IntArray, val lengths: IntArray, va
                     val title = chapter.title.trim()
                     if (preserveStructure) {
                         headings += counter.nextOrdinal
+                        volumes[counter.nextOrdinal] = chapter.volume
                         append(title + "\n\n")
                     } else if (title.isNotEmpty() && !ChapterSplitter.isFallbackSectionTitle(title) && !bodyStartsWith(files.file(chapter.fileName), title)) append(title + "\n\n")
                     starts[i] = position
@@ -61,7 +68,7 @@ class BookSource(val file: File, val starts: IntArray, val lengths: IntArray, va
                     lengths[i] = position - starts[i]
                 }
                 writer.flush(); atomic.finishWrite(output)
-                return BookSource(file, starts, lengths, digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }, headings)
+                return BookSource(file, starts, lengths, digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }, headings, volumes)
             } catch (t: Throwable) { atomic.failWrite(output); file.delete(); throw t }
         }
     }

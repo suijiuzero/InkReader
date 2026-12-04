@@ -90,11 +90,12 @@ class BookRepository(context: Context) {
     suspend fun recognitionPage(uri: Uri, options: SplitOptions, query: String, page: Int, doubtsOnly: Boolean,
         snapshot: String = ""): com.inkreader.parse.RecognitionBrowser.Page = withContext(Dispatchers.IO) {
         runInterruptible {
+            val name = displayName(uri).orEmpty()
             val render: (PreparedTxt) -> com.inkreader.parse.RecognitionBrowser.Page = {
-                com.inkreader.parse.RecognitionBrowser.page(it, query, page, doubtsOnly)
+                com.inkreader.parse.RecognitionBrowser.page(it, query, page, doubtsOnly, name)
             }
             (if (snapshot.isNotEmpty()) indexedTxt.withSnapshot(snapshot, options, render) else null)
-                ?: indexedTxt.withDocument(displayName(uri).orEmpty(), options, { openIndexedSource(uri) }, render)
+                ?: indexedTxt.withDocument(name, options, { openIndexedSource(uri) }, render)
                 ?: error("TXT required")
         }
     }
@@ -118,7 +119,8 @@ class BookRepository(context: Context) {
                         sourceFingerprint = source.fingerprint,
                         reconstructedFirstTitle = chapters.firstOrNull()?.title.orEmpty(),
                         reconstructedHeadingOrdinals = source.headingOrdinals,
-                        reconstructedTrustedStructure = book.sourceType == SourceType.EPUB
+                        reconstructedVolumes = source.headingVolumes,
+                        reconstructedTrustedStructure = BookSource.trustedStructure(book, chapters)
                     )
                     if (options.useSavedCorrections) {
                         indexedTxt.withDocument(source.file.name, selected, { source.file.inputStream() }) { document ->
@@ -188,17 +190,18 @@ class BookRepository(context: Context) {
     private fun commitIndexed(document: PreparedTxt, name: String, customTitle: String?, options: SplitOptions,
         cancellation: CoroutineContext, receipt: String = "", onSaved: (Int, Int) -> Unit = { _, _ -> }): Pair<Long, Int> {
         val title = customTitle?.takeIf { it.isNotBlank() } ?: document.title ?: ChapterSplitter.titleFromFileName(name)
+        val entries = document.entrySections(name)
         val staged = ArrayList<String>()
         val result = try { ImportWriteQueue(files::write) { cancellation.ensureActive() }.use { writer -> db.inTransaction {
             val id = db.insertBook(Book(title = title, sourceType = SourceType.TXT, coverHue = hueFromString(title), createdAt = now()))
             check(id > 0)
             var chars = 0
             var lastProgress = android.os.SystemClock.elapsedRealtime()
-            onSaved(0, document.sections.size)
-            for ((i, section) in document.sections.withIndex()) {
+            onSaved(0, entries.size)
+            for ((i, section) in entries.withIndex()) {
                 cancellation.ensureActive()
                 val fileName = files.newFileName(); staged += fileName
-                val count = if (document.sections.size >= 16 && section.length <= 120000) {
+                val count = if (entries.size >= 16 && section.length <= 120000) {
                     val body = document.body(section)
                     writer.submit(fileName, body); body.length
                 } else document.reader(section).use { files.write(fileName, it) }
@@ -207,16 +210,16 @@ class BookRepository(context: Context) {
                 check(db.insertChapter(Chapter(bookId = id, indexInBook = i, title = heading, fileName = fileName,
                     charCount = count, sourceName = name, volume = section.volume)) > 0)
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (i == document.sections.lastIndex || now - lastProgress >= 100) {
-                    onSaved(i + 1, document.sections.size); lastProgress = now
+                if (i == entries.lastIndex || now - lastProgress >= 100) {
+                    onSaved(i + 1, entries.size); lastProgress = now
                 }
             }
             writer.finish(); cancellation.ensureActive()
-            check(document.sections.isNotEmpty())
+            check(entries.isNotEmpty())
             if (chars == 0) throw ParseException(ParseErrorCode.NO_CONTENT)
-            db.updateBookStats(id, document.sections.size, chars)
+            db.updateBookStats(id, entries.size, chars)
             recordImportReceipt(receipt, id)
-            id to document.sections.size
+            id to entries.size
         } } } catch (t: Throwable) { staged.forEach { files.deleteChapter(it) }; throw t }
         if (options.rememberCorrections && (options.ignoredHeadingLines.isNotEmpty() || options.forcedHeadingLines.isNotEmpty())) {
             runCatching { corrections.save(result.first, document.fingerprint,
@@ -287,11 +290,12 @@ class BookRepository(context: Context) {
             val name = displayName(uris.single()).orEmpty()
             try {
                 val indexed = withIndexed(uris.single(), name, options) { document ->
-                    val valid = document.sections.any { section -> document.reader(section).use { it.read() >= 0 } }
+                    val entries = document.entrySections(name)
+                    val valid = entries.any { section -> document.reader(section).use { it.read() >= 0 } }
                     if (!valid) throw ParseException(ParseErrorCode.NO_CONTENT)
-                    val headings = document.sections.take(4).map { if (options.mode == SplitMode.PER_FILE) ChapterSplitter.titleFromFileName(name) else it.title }
-                    ImportPreview(document.sections.size, document.sections.map { it.volume }.filter { it.isNotBlank() }.distinct().size,
-                        headings, analysis = document.analysis, encoding = document.encoding, sampledFiles = 1,
+                    val headings = entries.take(4).map { if (options.mode == SplitMode.PER_FILE) ChapterSplitter.titleFromFileName(name) else it.title }
+                    ImportPreview(entries.size, entries.map { it.volume }.filter { it.isNotBlank() }.distinct().size,
+                        headings, analysis = document.analysisFor(entries), encoding = document.encoding, sampledFiles = 1,
                         totalFiles = 1, textPreview = document.text.read(0, minOf(180, document.text.length)))
                 }
                 if (indexed != null) return@withContext indexed
@@ -316,7 +320,7 @@ class BookRepository(context: Context) {
             currentCoroutineContext().ensureActive()
             try {
                 val indexed = withIndexed(uri, name, options) { document ->
-                    val units = if (mode == ImportMode.MERGE && ordered.size > 1) document.units(name) else document.sections.map {
+                    val units = if (mode == ImportMode.MERGE && ordered.size > 1) document.units(name) else document.entrySections(name).map {
                         if (options.mode == SplitMode.PER_FILE) it.copy(title = fileTitle) else it
                     }
                     if (units.none { document.reader(it).use { reader -> reader.read() >= 0 } }) throw ParseException(ParseErrorCode.NO_CONTENT)
@@ -325,7 +329,7 @@ class BookRepository(context: Context) {
                         if (unit.volume.isNotBlank()) volumes += unit.volume
                         if (sampleTitles.size < 4) sampleTitles += if (unit.volume.isNotBlank()) "[${unit.volume}] ${unit.title}" else unit.title
                     }
-                    if (i == 0) { firstAnalysis = document.analysis; firstEncoding = document.encoding
+                    if (i == 0) { firstAnalysis = document.analysisFor(units); firstEncoding = document.encoding
                         firstText = document.text.read(0, minOf(180, document.text.length)) }
                     true
                 }
@@ -348,11 +352,10 @@ class BookRepository(context: Context) {
                 firstText = parsed.textPreview
             }
             currentCoroutineContext().ensureActive()
-            // 预览必须和真正导入走同一套。单文件「各自成书」时 importSingle 用的是解析器原始分章
-            //（只有 PER_FILE 才整篇成一章），多文件 / 合并导入才走 splitUnitsWithVolume。
-            // 以前这两个分支写重了（effectiveMode 恒等于 options.mode），预览报的章数和导入结果对不上。
-            val units = if (mode == ImportMode.SEPARATE && ordered.size == 1 &&
-                options.mode != SplitMode.PER_FILE
+            // 与 importSingle 一致：各自成书沿用解析器分章；明确的智能文件角色及按文件策略使用文件单位。
+            val units = if (mode == ImportMode.SEPARATE &&
+                options.mode != SplitMode.PER_FILE && !(options.mode == SplitMode.SMART && parsed.sourceType != SourceType.EPUB &&
+                    com.inkreader.parse.FileChapterHints.hasFileStructure(fileTitle))
             ) {
                 parsed.parts.map { ChapterSplitter.Part(it.title, it.content, it.volume) }
             } else {
@@ -665,7 +668,7 @@ class BookRepository(context: Context) {
         val choiceBytes = (key.name.length.toLong() + key.options.customPattern.length + key.options.sourceFingerprint.length +
             key.options.textEncoding.length + key.options.reconstructedFirstTitle.length) * 2 +
             (key.options.ignoredHeadingLines.size.toLong() + key.options.forcedHeadingLines.size + key.options.reconstructedHeadingOrdinals.size) * 64
-        val estimate = chars * 2 + imageBytes + parsed.parts.size * 256L +
+        val estimate = optionsVolumeBytes(key.options) + chars * 2 + imageBytes + parsed.parts.size * 256L +
             parsed.sourceParts.orEmpty().size * 64L + parsed.images.size * 256L + choiceBytes
         if (imageBytes > 4L * 1024 * 1024 || estimate > 32L * 1024 * 1024) return
         val detached = parsed.images.mapValues { (_, image) ->
@@ -677,9 +680,12 @@ class BookRepository(context: Context) {
         preparedDocument = ParsedEntry(key, parsed.copy(parts = parsed.parts.toList(), sourceParts = parsed.sourceParts?.toList(),
             images = detached, release = {}))
     }
+    private fun optionsVolumeBytes(options: SplitOptions): Long = options.reconstructedVolumes.entries.sumOf { 64L + it.value.length * 2L }
+
     private fun parsedKey(digest: String, name: String, options: SplitOptions) = ParsedKey(digest, name, options.copy(
         ignoredHeadingLines = options.ignoredHeadingLines.toSet(), forcedHeadingLines = options.forcedHeadingLines.toSet(),
-        reconstructedHeadingOrdinals = options.reconstructedHeadingOrdinals.toSet()))
+        reconstructedHeadingOrdinals = options.reconstructedHeadingOrdinals.toSet(),
+        reconstructedVolumes = options.reconstructedVolumes.toMap()))
     private fun cachedDocument(key: ParsedKey): FileParse? = preparedDocument?.takeIf { it.key == key }?.let {
         preparedDocumentCacheHits++; it.value.copy(release = {})
     }
@@ -790,7 +796,7 @@ class BookRepository(context: Context) {
     ): List<ChapterSplitter.Part> {
         val parts = parsed.parts
         val mode = options.mode
-        return when {
+        val units = when {
             mode == SplitMode.IN_FILE ||
                 mode == SplitMode.STRICT_CHAP ||
                 mode == SplitMode.NUMBERED ||
@@ -815,7 +821,7 @@ class BookRepository(context: Context) {
                     )
                 )
 
-            parsed.sourceType == SourceType.EPUB || com.inkreader.parse.FileChapterHints.keepInnerChapters(fileTitle, parts.map { it.title }) ->
+            options.forcedHeadingLines.isNotEmpty() || parsed.sourceType == SourceType.EPUB || com.inkreader.parse.FileChapterHints.keepInnerChapters(fileTitle, parts.map { it.title }, parts.map { it.content.length }) ->
                 parts.map {
                     ChapterSplitter.Part(
                         title = it.title.ifBlank { fileTitle },
@@ -842,6 +848,9 @@ class BookRepository(context: Context) {
                 )
             }
         }
+        val volume = if (mode == SplitMode.SMART && parsed.sourceType != SourceType.EPUB)
+            com.inkreader.parse.FileChapterHints.volumeTitle(fileTitle) else null
+        return if (volume != null && units.size > 1) units.map { it.copy(volume = it.volume.ifBlank { volume }) } else units
     }
 
     private fun looksLikeRealChapters(parts: List<ChapterSplitter.Part>): Boolean {
@@ -889,7 +898,8 @@ class BookRepository(context: Context) {
         receipt: String = ""
     ): Int {
         val fileTitle = ChapterSplitter.titleFromFileName(name)
-        val parts = if (splitOptions.mode == SplitMode.PER_FILE) {
+        val parts = if (splitOptions.mode == SplitMode.PER_FILE || splitOptions.mode == SplitMode.SMART &&
+            parsedFile.sourceType != SourceType.EPUB && com.inkreader.parse.FileChapterHints.hasFileStructure(fileTitle)) {
             splitUnitsWithVolume(parsedFile, fileTitle, splitOptions)
         } else {
             parsedFile.parts
@@ -1422,6 +1432,7 @@ class BookRepository(context: Context) {
         val fullSb = StringBuilder()
         val preserveStructure = BookSource.preserveStructure(book, oldChapters)
         val headingOrdinals = HashSet<Int>()
+        val headingVolumes = HashMap<Int, String>()
         val sourceCounter = com.inkreader.parse.ReconstructedHeadings.Counter()
         fun appendSource(value: String) { fullSb.append(value); if (preserveStructure) sourceCounter.append(value) }
         val oldChapterGlobalStarts = IntArray(oldChapters.size)
@@ -1437,7 +1448,10 @@ class BookRepository(context: Context) {
             val heading = if (preserveStructure || realTitle && !body.trim().startsWith(ch.title.trim())) "${ch.title.trim()}\n\n" else ""
             if (fullSb.length.toLong() + body.length + heading.length + 2 > charBudget) return -1
             if (fullSb.isNotEmpty()) appendSource("\n\n")
-            if (preserveStructure) headingOrdinals += sourceCounter.nextOrdinal
+            if (preserveStructure) {
+                headingOrdinals += sourceCounter.nextOrdinal
+                headingVolumes[sourceCounter.nextOrdinal] = ch.volume
+            }
             appendSource(heading)
             oldChapterGlobalStarts[i] = fullSb.length
             oldLengths[i] = body.length
@@ -1467,7 +1481,8 @@ class BookRepository(context: Context) {
         val effectiveOptions = options.copy(
             reconstructedFirstTitle = oldChapters.first().title,
             reconstructedHeadingOrdinals = headingOrdinals,
-            reconstructedTrustedStructure = book.sourceType == SourceType.EPUB,
+            reconstructedVolumes = headingVolumes,
+            reconstructedTrustedStructure = BookSource.trustedStructure(book, oldChapters),
             ignoredHeadingLines = (memory?.ignored.orEmpty() - options.forcedHeadingLines) + options.ignoredHeadingLines,
             forcedHeadingLines = (memory?.confirmed.orEmpty() - options.ignoredHeadingLines) + options.forcedHeadingLines)
         onProgress(.12f)
@@ -1581,7 +1596,7 @@ class BookRepository(context: Context) {
                         title = nc.title,
                         fileName = nc.fileName,
                         charCount = nc.charCount,
-                        sourceName = book.title,
+                        sourceName = if (sameStructure && book.sourceType == SourceType.MERGED) oldChapters[i].sourceName else book.title,
                         volume = nc.volume
                     )
                 )

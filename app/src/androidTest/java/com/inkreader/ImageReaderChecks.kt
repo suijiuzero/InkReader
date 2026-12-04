@@ -51,12 +51,13 @@ object ImageReaderChecks {
             return nodes(runner.uiAutomation.rootInActiveWindow).filter { it.isVisibleToUser && it.packageName?.toString() == runner.targetContext.packageName }
         }
         fun find(text: String) = visible().firstOrNull { it.text?.toString() == text || it.contentDescription?.toString() == text }
+        var locationDetails = ""
         fun await(message: String, condition: () -> Boolean) {
             val deadline = SystemClock.elapsedRealtime() + 25000
             while (!condition()) {
                 check(SystemClock.elapsedRealtime() < deadline) {
                     "$message; shelfCount=${container.library.books.size}, loading=${container.library.loading}, " +
-                        "window=${runner.uiAutomation.rootInActiveWindow?.packageName}"
+                        "window=${runner.uiAutomation.rootInActiveWindow?.packageName}; $locationDetails"
                 }
                 Thread.sleep(100)
             }
@@ -200,6 +201,9 @@ object ImageReaderChecks {
                     val session = reader()
                     if (session != null && session.chapterIndex == chapter && !session.changingChapter) {
                         val offset = imageOffsets[chapter][index]
+                        locationDetails = "target=$offset, chapter=${session.chapterIndex}, page=${session.pageIndex}, " +
+                            "offset=${session.currentOffset()}, pages=${session.pages.map { it.startOffset to it.endOffset }}, " +
+                            "items=${session.pages.getOrNull(session.pageIndex)?.items?.map { it.start }}"
                         result = if (session.prefs.pageMode == PageMode.SCROLL)
                             kotlin.math.abs(session.scrollOffset - offset) < 100
                         else session.pages.getOrNull(session.pageIndex)?.items?.any { it.start == offset } == true
@@ -207,11 +211,15 @@ object ImageReaderChecks {
                 }
                 return result
             }
-            for (mode in listOf(PageMode.PAGE, PageMode.SCROLL)) {
+            val galleryModes = PageAnimation.entries.map { PageMode.PAGE to it } + (PageMode.SCROLL to PageAnimation.SLIDE)
+            for ((mode, animation) in galleryModes) {
+                var previousReader: com.inkreader.ui.reader.ReaderSession? = null
+                runner.runOnMainSync { previousReader = reader() }
+                locationDetails = "opening $mode/$animation"
                 runner.runOnMainSync {
-                    container.prefs.save(container.prefs.load().copy(pageMode = mode))
+                    container.prefs.save(container.prefs.load().copy(pageMode = mode, pageAnimation = animation))
                     activity.setContent {
-                        androidx.compose.runtime.key(mode) {
+                        androidx.compose.runtime.key(mode, animation) {
                             com.inkreader.ui.theme.InkTheme {
                                 com.inkreader.ui.reader.ReaderScreen(container, data.galleryBook, 0, 0,
                                     {}, { _, _ -> }, { _, _ -> }, {}, {})
@@ -223,15 +231,19 @@ object ImageReaderChecks {
                 await("Gallery reader did not load") {
                     var ready = false
                     runner.runOnMainSync {
-                        ready = reader()?.let { it.bookId == data.galleryBook && it.prefs.pageMode == mode &&
+                        ready = reader()?.let { it !== previousReader && it.bookId == data.galleryBook && it.chapterIndex == 0 &&
+                            it.currentOffset() == 0 && it.prefs.pageMode == mode && it.prefs.pageAnimation == animation &&
                             !it.loading && !it.changingChapter } == true
                     }
                     ready && find(image) != null
                 }
                 runner.waitForIdleSync()
+                if (mode == PageMode.PAGE) check(visible().count {
+                    it.text?.toString() == image || it.contentDescription?.toString() == image
+                } == 1) { "Off-screen page images expose accessibility actions in $animation" }
                 click(image)
                 await("Per-chapter image count missing") { find(counter(1, 14)) != null }
-                if (mode == PageMode.PAGE && android.os.Build.VERSION.SDK_INT >= 29) {
+                if (mode == PageMode.PAGE && animation == PageAnimation.SLIDE && android.os.Build.VERSION.SDK_INT >= 29) {
                     fun savedImages(): Set<Long> {
                         val ids = HashSet<Long>()
                         context.contentResolver.query(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -273,8 +285,8 @@ object ImageReaderChecks {
                 repeat(3) { swipeLeft(true) }
                 await("Left swipes did not reach fourth image") { find(counter(4, 14)) != null }
                 click(close)
-                await("Gallery exit did not locate the fourth image in $mode") { located(0, 3) }
-                if (mode == PageMode.PAGE) {
+                await("Gallery exit did not locate the fourth image in $mode/$animation") { located(0, 3) }
+                if (mode == PageMode.PAGE && animation == PageAnimation.SLIDE) {
                     click(image)
                     await("Image reopen lost its position") { find(counter(4, 14)) != null }
                     repeat(10) { swipeLeft(true) }
@@ -294,7 +306,7 @@ object ImageReaderChecks {
             }
             capture("gallery-exit").recycle()
             return data.report.put("readerUi", org.json.JSONArray(listOf("page rendering", "fullscreen open/close", "pinch changes image pixels", "forward/back page gestures", "scroll rendering", "PDF picture and scanned-page reader/fullscreen",
-                "gallery 1/14 to 4/14, both book edges, reversible cross-chapter navigation, image anchors in page and scroll modes",
+                "gallery 1/14 to 4/14, both book edges, reversible cross-chapter navigation, image anchors in all four page animations and scroll mode",
                 "image save keeps original bytes")))
         } finally {
             runner.runOnMainSync { activity.setContent { InkRoot() }; container.scope.cancel() }

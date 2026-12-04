@@ -38,7 +38,8 @@ class IndexedTxtStore(root: File, private val planCache: ChapterPlanCache? = nul
     var cacheHits: Int = 0; private set
     private fun planning(options: SplitOptions) = options.copy(rememberCorrections = false, useSavedCorrections = false, sourceFingerprint = "")
     private fun snapshot(options: SplitOptions) = options.copy(ignoredHeadingLines = options.ignoredHeadingLines.toSet(),
-        forcedHeadingLines = options.forcedHeadingLines.toSet(), reconstructedHeadingOrdinals = options.reconstructedHeadingOrdinals.toSet())
+        forcedHeadingLines = options.forcedHeadingLines.toSet(), reconstructedHeadingOrdinals = options.reconstructedHeadingOrdinals.toSet(),
+        reconstructedVolumes = options.reconstructedVolumes.toMap())
     private fun valid(entry: Entry) = entry.index.file.isFile && entry.index.file.length() == entry.diskBytes &&
         entry.diskBytes == entry.index.length * 2L && entry.index.file.lastModified() == entry.modified
     private fun remove(key: Key) { cached.remove(key)?.index?.file?.delete() }
@@ -49,7 +50,8 @@ class IndexedTxtStore(root: File, private val planCache: ChapterPlanCache? = nul
         val labels = plan.decisions.sumOf { it.title.length.toLong() * 2 + 192 } + plan.gaps.sumOf { (it.after.length + it.before.length) * 2L + it.missing.size * 32L + 96 }
         val sections = document.sections
         val sectionBytes = sections.sumOf { it.title.length * 2L + it.volume.length * 2L + 128 + it.pieces.sumOf { piece -> 48L + (piece.literal?.length ?: 0) * 2L } }
-        val choices = (options.ignoredHeadingLines.size.toLong() + options.forcedHeadingLines.size + options.reconstructedHeadingOrdinals.size) * 64
+        val choices = (options.ignoredHeadingLines.size.toLong() + options.forcedHeadingLines.size + options.reconstructedHeadingOrdinals.size) * 64 +
+            options.reconstructedVolumes.values.sumOf { 64L + it.length * 2L } + plan.headingVolumes.values.sumOf { 64L + it.length * 2L }
         return Entry(index, encoding, options, sections.toList(), plan, index.file.length(), index.file.lastModified(),
             index.starts.size * 12L + points * 32 + labels + sectionBytes + choices + options.customPattern.length * 2L + 1024)
     }

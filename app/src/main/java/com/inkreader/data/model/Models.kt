@@ -57,7 +57,8 @@ enum class ImportOrder { AUTO, SELECTION }
  * 导入 / 追加文件 / 整书重分章时的「章节划分策略」。
  *
  * SMART（默认）：智能自动识别（同族模式投票 + 序号连续性校验 + 奇葩前缀自动归纳）。
- *   多文件合并时按文件内容逐个判断：有多个章节标题则拆成多章，否则整篇作为一章。
+ *   合并时结合文件名与正文：卷／范围文件保留内部章节，明确章文件的弱编号作为小段；
+ *   多个明确章节或有充分正文证据的连续编号仍可拆章，整批续篇按各自系列排序。
  * IN_FILE：一律解析文件内部章节（合集能拆，无标题时按字数兜底切分）。
  * PER_FILE：一律一个文件作为一章（不拆内部标题，章节名取文件名）。
  * STRICT_CHAP：仅按「第X章 / 第X回 / Chapter N」强章级规则切分，忽略数字序号与小节。
@@ -103,7 +104,9 @@ data class SplitOptions(
     /** EPUB spine metadata is authoritative; inferred text boundaries still allow new headings. */
     val reconstructedTrustedStructure: Boolean = false,
     /** Trained on-device model suggests extra boundaries for explicit review; never auto-cuts. */
-    val modelSuggestions: Boolean = false
+    val modelSuggestions: Boolean = false,
+    /** Session-only original volume labels, keyed by reconstructed nonblank heading ordinal. */
+    val reconstructedVolumes: Map<Int, String> = emptyMap()
 )
 
 data class Book(

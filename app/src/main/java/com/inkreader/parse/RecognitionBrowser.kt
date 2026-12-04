@@ -7,13 +7,17 @@ object RecognitionBrowser {
     data class Page(val fingerprint: String, val rows: List<Row>, val total: Int, val page: Int,
         val chapters: Int, val sourceLines: Int, val sourceView: Boolean)
 
-    fun page(document: PreparedTxt, query: String, page: Int, doubtsOnly: Boolean): Page {
+    fun page(document: PreparedTxt, query: String, page: Int, doubtsOnly: Boolean, fileName: String = ""): Page {
         val lines = document.text.lines
         val target = query.trim().takeIf { it.startsWith("#") }?.drop(1)?.toIntOrNull()
         val sourceView = target != null
-        val selected = document.plan.headings.toHashSet()
+        val entries = if (fileName.isEmpty()) document.sections else document.entrySections(fileName)
+        val boundaryApplied = entries.size != document.sections.size || entries.indices.any { entries[it].title != document.sections[it].title }
+        val titles = if (boundaryApplied) entries.mapTo(HashSet()) { it.title } else emptySet()
+        val selected = if (boundaryApplied) document.plan.headings.filterTo(HashSet()) { lines[it].trim() in titles }
+            else document.plan.headings.toHashSet()
         val edited = document.options.ignoredHeadingLines + document.options.forcedHeadingLines
-        val decisions = document.plan.decisions.associateBy { it.line - 1 }
+        val decisions = document.analysisFor(entries).decisions.associateBy { it.line - 1 }
         val candidates = if (sourceView) {
             val first = (target!! - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
             (first until minOf(lines.size, first + 40)).toList()
@@ -36,6 +40,6 @@ object RecognitionBrowser {
             Row(i + 1, title, near, i in selected, title.isNotEmpty() && length <= 200, i in document.plan.modelLines)
         }
         return Page(document.fingerprint, rows, candidates.size, if (sourceView) 0 else safePage,
-            document.sections.size, lines.size, sourceView)
+            entries.size, lines.size, sourceView)
     }
 }

@@ -12,6 +12,27 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
     private val files: FileStore, private val corrections: ChapterCorrectionStore,
     private val planCache: ChapterPlanCache? = null) {
     private fun checkpoint() = ParseCancellation.checkpoint()
+    private fun sameBody(output: PreparedTxt, section: PreparedTxt.Section, name: String): Boolean {
+        if (section.length <= ChapterSplitter.MAX_CHAPTER_CHARS) return output.body(section) == files.read(name)
+        return output.reader(section).use { expected ->
+            android.util.AtomicFile(files.file(name)).openRead().reader(Charsets.UTF_8).use actualUse@ { actual ->
+                val left = CharArray(8192); val right = CharArray(8192)
+                fun fill(reader: java.io.Reader, buffer: CharArray): Int {
+                    var used = 0
+                    while (used < buffer.size) { checkpoint(); val n = reader.read(buffer, used, buffer.size - used)
+                        if (n < 0) break; used += n }
+                    return used
+                }
+                while (true) {
+                    val a = fill(expected, left); val b = fill(actual, right)
+                    if (a != b) return@actualUse false
+                    if (a == 0) return@actualUse true
+                    for (i in 0 until a) if (left[i] != right[i]) return@actualUse false
+                }
+                @Suppress("UNREACHABLE_CODE") false
+            }
+        }
+    }
     private class Points {
         var values = IntArray(256); var size = 0
         fun add(value: Int) {
@@ -46,6 +67,9 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
             val points = Points()
             oldMarks.forEach { points.add(raw(it.chapterIndex, it.startOffset)); points.add(raw(it.chapterIndex, it.endOffset)) }
             points.add(raw(book.lastChapterIndex, book.lastCharOffset))
+            chapters.indices.forEach {
+                points.add(raw(it, 0)); points.add(raw(it, source.lengths[it]))
+            }
             rich.forEachIndexed { i, r ->
                 r?.blocks?.forEach { points.add(raw(i, it.start)); points.add(raw(i, it.end)) }
                 r?.spans?.forEach { points.add(raw(i, it.start)); points.add(raw(i, it.end)) }
@@ -59,7 +83,8 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
                 val effective = options.copy(stripLeadingTitle = false,
                     reconstructedFirstTitle = chapters.firstOrNull()?.title.orEmpty(),
                     reconstructedHeadingOrdinals = source.headingOrdinals,
-                    reconstructedTrustedStructure = book.sourceType == SourceType.EPUB,
+                    reconstructedVolumes = source.headingVolumes,
+                    reconstructedTrustedStructure = BookSource.trustedStructure(book, chapters),
                     ignoredHeadingLines = (memory?.ignored.orEmpty() - options.forcedHeadingLines) + options.ignoredHeadingLines,
                     forcedHeadingLines = (memory?.confirmed.orEmpty() - options.ignoredHeadingLines) + options.forcedHeadingLines)
                 val document = PreparedTxt(original, CharsetDetector.Result(Charsets.UTF_8, 0), source.fingerprint, effective, planCache = planCache)
@@ -110,11 +135,17 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
                     val staged = ArrayList<String>()
                     val retained = HashSet<String>()
                     val outputNames = ArrayList<String>(sections.size)
+                    var unchangedStructure = sections.size == chapters.size
                     var committed = false
                     try {
                         sections.forEachIndexed { i, section ->
                             checkpoint(); progress(.35f + .5f * i / sections.size)
-                            val metadata = if (hasRich) {
+                            val old = chapters.getOrNull(i)
+                            val bodyMatches = old != null && section.length == source.lengths[i] && sameBody(output, section, old.fileName)
+                            val unchanged = bodyMatches && old!!.title == section.title &&
+                                (section.pieces.firstOrNull { it.literal == null }?.start ?: mapped(i, 0)) == mapped(i, 0)
+                            unchangedStructure = unchangedStructure && unchanged
+                            val metadata = if (unchanged) rich[i] else if (hasRich) {
                                 // 样式块之外新增的标题/段落也必须覆盖，防止分页器整章退回纯文本。
                                 val complete = ArrayList<RichBlock>(); var cursor = 0
                                 fun gap(end: Int) {
@@ -137,8 +168,7 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
                             val previous = chapters.getOrNull(i)?.fileName
                             if (previous != null &&
                                 ((metadata == null && oldPlain[i]) || (metadata != null && metadata == rich[i])) &&
-                                section.length <= ChapterSplitter.MAX_CHAPTER_CHARS && section.length == source.lengths[i] &&
-                                previous !in retained && output.body(section) == files.read(previous)) {
+                                bodyMatches && previous !in retained) {
                                 retained += previous
                                 outputNames += previous
                                 return@forEachIndexed
@@ -155,14 +185,22 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
                             var total = 0L
                             sections.forEachIndexed { i, section ->
                                 checkpoint()
+                                val previous = chapters.getOrNull(i)?.takeIf {
+                                    options.mode == SplitMode.SMART && book.sourceType == SourceType.MERGED && it.title == section.title &&
+                                        (section.pieces.firstOrNull { piece -> piece.literal == null }?.start ?: mapped(i, 0)) == mapped(i, 0)
+                                }
                                 check(db.insertChapter(Chapter(bookId = book.id, indexInBook = i, title = section.title,
-                                    fileName = outputNames[i], charCount = section.length, sourceName = book.title, volume = section.volume)) > 0)
+                                    fileName = outputNames[i], charCount = section.length, sourceName = previous?.sourceName ?: book.title,
+                                    volume = previous?.volume ?: section.volume)) > 0)
                                 total += section.length
                             }
                             require(total <= Int.MAX_VALUE)
                             db.updateBookStats(book.id, sections.size, total.toInt())
                             oldMarks.forEach { mark ->
                                 checkpoint()
+                                if (unchangedStructure && mark.chapterIndex in sections.indices &&
+                                    mark.startOffset in 0..sections[mark.chapterIndex].length &&
+                                    mark.endOffset in mark.startOffset..sections[mark.chapterIndex].length) return@forEach
                                 val a = mapped(mark.chapterIndex, mark.startOffset)
                                 val b = mapped(mark.chapterIndex, mark.endOffset)
                                 val ranges = if (b > a) origins.intersections(a, b) else emptyList()
@@ -174,7 +212,9 @@ class StreamingResplit(private val context: Context, private val db: InkDb,
                                     if (index == 0) db.updateMark(moved) else check(db.insertMark(moved.copy(id = 0)) > 0)
                                 }
                             }
-                            val (chapter, offset) = origins.locate(mapped(book.lastChapterIndex, book.lastCharOffset))
+                            val (chapter, offset) = if (unchangedStructure && book.lastChapterIndex in sections.indices &&
+                                book.lastCharOffset in 0..sections[book.lastChapterIndex].length)
+                                book.lastChapterIndex to book.lastCharOffset else origins.locate(mapped(book.lastChapterIndex, book.lastCharOffset))
                             db.updateProgress(book.id, chapter, offset, book.progress, recordRead = false)
                             checkpoint()
                         }

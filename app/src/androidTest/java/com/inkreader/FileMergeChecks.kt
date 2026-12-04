@@ -55,6 +55,17 @@ object FileMergeChecks {
                 val preview = repo.previewImport(uris, ImportMode.MERGE, options, order)
                 check(preview.estimatedChapters == chapters.size)
                 check(preview.sampleTitles == chapters.take(preview.sampleTitles.size).map { it.title })
+                if (resumable) {
+                    suspend fun snapshot() = repo.chapters(id).map {
+                        listOf(it.title, repo.chapterText(it), it.volume, it.sourceName)
+                    }
+                    val before = snapshot()
+                    repo.resplitBook(id, options)
+                    check(snapshot() == before) { "File boundaries changed during smart resplit" }
+                    repo.prepareResplitSource(id, options).use { source -> repo.resplitBook(id, source.options) }
+                    check(snapshot() == before) { "File boundaries changed during streaming smart resplit" }
+                    check(repo.undoBookChange(id) == 1 && snapshot() == before)
+                }
                 repo.deleteBook(id); cases++
             }
         } finally { repo.db.close() }

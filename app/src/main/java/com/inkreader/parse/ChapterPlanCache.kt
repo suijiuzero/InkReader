@@ -22,7 +22,8 @@ class ChapterPlanCache {
             useSavedCorrections = false, sourceFingerprint = "", stripLeadingTitle = false,
             reconstructedFirstTitle = if (options.detectUnnumberedTitles) options.reconstructedFirstTitle else "",
             ignoredHeadingLines = options.ignoredHeadingLines.toSet(), forcedHeadingLines = options.forcedHeadingLines.toSet(),
-            reconstructedHeadingOrdinals = options.reconstructedHeadingOrdinals.toSet()))
+            reconstructedHeadingOrdinals = options.reconstructedHeadingOrdinals.toSet(),
+            reconstructedVolumes = options.reconstructedVolumes.toMap()))
         synchronized(entries) { entries[key]?.let { hits++; return it } }
         val result = if (options.mode == com.inkreader.data.model.SplitMode.SMART && options.reconstructedHeadingOrdinals.isNotEmpty() &&
             !options.reconstructedTrustedStructure) {
@@ -32,7 +33,7 @@ class ChapterPlanCache {
         val points = result.headings.size + result.decisions.size + result.reviewLines.size +
             result.doubtLines.size + result.modelLines.size + result.omittedHeadingLines.size +
             result.gaps.sumOf { it.missing.size + 1 }
-        val labels = result.decisions.sumOf { it.title.length } + result.gaps.sumOf { it.after.length + it.before.length }
+        val labels = result.headingVolumes.values.sumOf { it.length } + result.decisions.sumOf { it.title.length } + result.gaps.sumOf { it.after.length + it.before.length }
         if (points <= 25000 && labels <= 200000 && options.customPattern.length <= 4096)
             synchronized(entries) { entries[key] = result }
         return result

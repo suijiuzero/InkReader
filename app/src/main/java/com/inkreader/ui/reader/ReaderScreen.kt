@@ -1102,7 +1102,8 @@ private fun PageSheet(
     // With no page animation the backdrop stays on the viewport. Other modes carry
     // an opaque textured sheet, including the mirrored back side of a fold.
     val paper = if (session.prefs.pageAnimation == PageAnimation.NONE) Modifier else Modifier.readerPaper()
-    Box(Modifier.fillMaxSize().then(paper)) {
+    // Precomposed neighbor sheets must not expose invisible image actions to accessibility.
+    Box(Modifier.fillMaxSize().then(paper).then(if (isCurrent) Modifier else Modifier.clearAndSetSemantics { })) {
         Column(Modifier.fillMaxSize()) {
             if (headerVisible) {
                 ReadingHeaderBar(

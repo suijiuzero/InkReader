@@ -34,5 +34,6 @@ data class ChapterPlan(
     val doubtLines: Set<Int> = emptySet(),
     val modelLines: Set<Int> = emptySet(),
     /** Zero-based redundant header copies; original source coordinates remain stable. */
-    val omittedHeadingLines: Set<Int> = emptySet()
+    val omittedHeadingLines: Set<Int> = emptySet(),
+    val headingVolumes: Map<Int, String> = emptyMap()
 )

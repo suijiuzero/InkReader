@@ -524,7 +524,7 @@ object ChapterSplitter {
             return splitBySize(if (options.cleanWatermark) cleanBodyWatermarks(text) else text, fallbackTitle)
         }
         return assembleParts(lines, text, plan.headings, fallbackTitle, options.cleanWatermark, trace, plan.mergeLeadingBody, plan.omittedHeadingLines,
-            options.mode == SplitMode.SMART && options.reconstructedHeadingOrdinals.isNotEmpty())
+            options.mode == SplitMode.SMART && options.reconstructedHeadingOrdinals.isNotEmpty(), plan.headingVolumes)
     }
 
     fun plan(lines: List<String>, totalChars: Int, options: SplitOptions): ChapterPlan {
@@ -865,7 +865,7 @@ object ChapterSplitter {
                         filterSequenceOutliers(lines, combo)
                     } else {
                         // 第三道自学习防线：无规则奇葩排版的自动归纳（如 `◆ 01`、`§ 1`、`★ 01`）
-                        val induced = induceCustomPrefixLines(lines, totalChars)
+                        val induced = induceCustomPrefixLines(lines, totalChars, fenced)
                         if (induced.size >= 3) {
                             induced
                         } else if (strongIdx.size == 1) {
@@ -1170,7 +1170,8 @@ object ChapterSplitter {
         trace: AnalysisTrace? = null,
         mergeLeadingBody: Boolean = false,
         omittedHeadingLines: Set<Int> = emptySet(),
-        preserveBoundaries: Boolean = false
+        preserveBoundaries: Boolean = false,
+        headingVolumes: Map<Int, String> = emptyMap()
     ): List<Part> {
         val parts = ArrayList<Part>()
 
@@ -1230,7 +1231,7 @@ object ChapterSplitter {
                 body = cleanBodyWatermarks(body)
             }
 
-            val chapterVolume = activeVolume
+            val chapterVolume = headingVolumes[lineIdx] ?: activeVolume
             carryTitles = peeled.joinToString("\n")
 
             // 单章过长时再按字数拆
@@ -1483,20 +1484,23 @@ object ChapterSplitter {
             "([A-Za-z]{2,10})\\s+([0-9０-９]{1,4}))(?:\\s*[:：.、\\-–—]?\\s*(.{0,28}))?$"
     )
 
-    private fun induceCustomPrefixLines(lines: List<String>, totalChars: Int): List<Int> {
+    private val extendedPrefixRegex by lazy { Regex(exoticPrefixRegex.pattern.replace("{0,28}", "{0,80}")) }
+
+    private fun induceCustomPrefixLines(lines: List<String>, totalChars: Int, fenced: BooleanArray): List<Int> {
         if (totalChars < 600 || lines.size < 6) return emptyList()
         val buckets = HashMap<String, MutableList<Int>>()
 
         for (i in lines.indices) {
             if (i and 511 == 0) ParseCancellation.checkpoint()
+            if (fenced[i]) continue
             val t = lines[i].trim()
-            if (t.length !in 2..34) continue
+            if (t.length !in 2..96) continue
             if (TITLE_FORBIDDEN_END.indexOf(t.last()) >= 0) continue
             val prevBlank = i == 0 || lines[i - 1].isBlank()
             val nextBlank = i == lines.lastIndex || lines[i + 1].isBlank()
             if (!prevBlank && !nextBlank) continue
 
-            val m = exoticPrefixRegex.matchEntire(t) ?: continue
+            val m = (if (t.length <= 34) exoticPrefixRegex else extendedPrefixRegex).matchEntire(t) ?: continue
             val symPrefix = m.groupValues[1]
             val wordPrefix = m.groupValues[3]
             val signature = when {
@@ -1509,6 +1513,10 @@ object ChapterSplitter {
 
         val best = buckets.values
             .filter { it.size >= 3 }
+            .filter { group -> group.none { lines[it].trim().length > 34 } || group.mapNotNull { i ->
+                val match = extendedPrefixRegex.matchEntire(lines[i].trim()) ?: return@mapNotNull null
+                parseNumberToken(match.groupValues[2].ifEmpty { match.groupValues[4] })
+            }.let { numbers -> numbers.size == group.size && numbers.zipWithNext().all { (a, b) -> b == a + 1 } } }
             .maxByOrNull { it.size }
             ?: return emptyList()
 
@@ -1958,7 +1966,7 @@ object ChapterSplitter {
         // 结尾的阿拉伯 / 全角数字：`你好1`、`Part12`（文件名序号最常见的写法）
         trailingNumber.find(t)?.let { m -> halfWidthInt(m.groupValues[1])?.let { return it } }
         // 奇葩前缀数字：`◆ 01`、`§ 12`
-        exoticPrefixRegex.matchEntire(t)?.let { m ->
+        (if (t.length <= 34) exoticPrefixRegex else extendedPrefixRegex).matchEntire(t)?.let { m ->
             val token = m.groupValues[2].ifEmpty { m.groupValues[4] }
             parseNumberToken(token)?.let { return it }
         }

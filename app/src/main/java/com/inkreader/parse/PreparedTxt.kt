@@ -39,6 +39,16 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
     val analysis get() = ChapterAnalysis(emptyList(), plan.decisions, plan.gaps, plan.skippedTocEntries,
         plan.headings.isEmpty() && options.mode != SplitMode.PER_FILE || sections.any { ChapterSplitter.isFallbackSectionTitle(it.title) }, plan.truncated)
 
+    fun analysisFor(entries: List<Section>): ChapterAnalysis {
+        val original = analysis
+        if (entries.size == sections.size && entries.indices.all { entries[it].title == sections[it].title }) return original
+        val titles = entries.mapTo(HashSet()) { it.title }
+        return original.copy(
+            decisions = original.decisions.map { it.copy(accepted = it.accepted && it.title in titles) },
+            gaps = original.gaps.filter { it.after in titles && it.before in titles },
+            usedSizeFallback = entries.any { it.chunked && ChapterSplitter.isFallbackSectionTitle(it.title) })
+    }
+
     fun reader(section: Section): Reader {
         if (section.children != null) {
             val sources = buildList<() -> Reader> {
@@ -161,11 +171,18 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
         return readPieces(section.pieces, start, end)
     }
     /** 合并/追加仍按原语义每个文件判断分章；正文用读取器拼接，不拼整本字符串。 */
+    fun entrySections(fileName: String): List<Section> =
+        if (options.mode == SplitMode.SMART && FileChapterHints.hasFileStructure(ChapterSplitter.titleFromFileName(fileName))) units(fileName)
+        else sections
+
     fun units(fileName: String): List<Section> {
         val fileTitle = ChapterSplitter.titleFromFileName(fileName)
         if (options.mode == SplitMode.PER_FILE) return sections.map { it.copy(title = if (options.cleanWatermark) ChapterSplitter.cleanChapterTitle(fileTitle) else fileTitle) }
-        if (options.mode != SplitMode.SMART || FileChapterHints.keepInnerChapters(fileTitle, sections.map { it.title }))
-            return sections
+        if (options.mode != SplitMode.SMART || options.forcedHeadingLines.isNotEmpty() ||
+            FileChapterHints.keepInnerChapters(fileTitle, sections.map { it.title }, sections.map { it.length })) {
+            val volume = if (options.mode == SplitMode.SMART) FileChapterHints.volumeTitle(fileTitle) else null
+            return if (volume != null && sections.size > 1) sections.map { it.copy(volume = it.volume.ifBlank { volume }) } else sections
+        }
         val only = sections.firstOrNull() ?: return emptyList()
         val title = FileChapterHints.mergedTitle(fileTitle, only.title)
         // Size-only fallback chunks are ranges of one source, not separate paragraphs.
@@ -289,7 +306,7 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
                     pieces += body
                 }
             }
-            val section = Section(if (options.cleanWatermark) ChapterSplitter.cleanChapterTitle(rawTitle) else rawTitle, omitDuplicateHeaders(pieces), volume)
+            val section = Section(if (options.cleanWatermark) ChapterSplitter.cleanChapterTitle(rawTitle) else rawTitle, omitDuplicateHeaders(pieces), plan.headingVolumes[start] ?: volume)
             result += if (preserveBoundaries) listOf(section) else chunks(section, ChapterSplitter.MAX_CHAPTER_CHARS, true)
             carry = peeled.map { Piece(text.starts[it], text.ends[it]) }
         }

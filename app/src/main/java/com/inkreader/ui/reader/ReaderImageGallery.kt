@@ -91,7 +91,9 @@ internal class ReaderImageGallery(private val session: ReaderSession) {
         task?.cancel()
         page = null
         loading = false
-        session.gotoChapter(selected.chapter, selected.current.offset)
+        if (selected.chapter == session.chapterIndex && !session.changingChapter)
+            session.jumpToOffset(selected.current.offset)
+        else session.gotoChapter(selected.chapter, selected.current.offset)
     }
 
     private suspend fun images(index: Int): List<GalleryImage> {

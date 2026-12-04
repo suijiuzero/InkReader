@@ -29,9 +29,13 @@ object ReconstructedHeadings {
         automatic: ChapterPlan? = null): ChapterPlan {
         var ordinal = 0
         val structural = ArrayList<Int>()
+        val volumes = HashMap<Int, String>()
         for (i in lines.indices) {
             if (i and 511 == 0) ParseCancellation.checkpoint()
-            if (lines[i].isNotBlank() && ++ordinal in ordinals) structural += i
+            if (lines[i].isNotBlank() && ++ordinal in ordinals) {
+                structural += i
+                options.reconstructedVolumes[ordinal]?.let { volumes[i] = it }
+            }
         }
         val forced = options.forcedHeadingLines.map { it - 1 }.filter { it in lines.indices && lines[it].isNotBlank() }
         // A reconstructed TXT has already identified titles. Repeated copies in its
@@ -45,6 +49,13 @@ object ReconstructedHeadings {
         }
         val reviewed = (structural + additions + forced).distinct().sorted()
         val selected = reviewed.filterNot { it + 1 in options.ignoredHeadingLines }
+        val inheritedVolumes = if (volumes.isEmpty()) emptyMap() else {
+            var active = ""
+            reviewed.associateWith { line ->
+                volumes[line]?.let { active = it }
+                active
+            }
+        }
         val decisions = reviewed.take(500).map { i ->
             val reason = when {
                 i + 1 in options.ignoredHeadingLines -> HeadingReason.USER_IGNORED
@@ -54,6 +65,7 @@ object ReconstructedHeadings {
             HeadingDecision(i + 1, lines[i].trim(), 100, setOf(reason), reason != HeadingReason.USER_IGNORED)
         }
         return ChapterPlan(selected, decisions, emptyList(), 0,
-            reviewed.firstOrNull()?.let { it + 1 in options.ignoredHeadingLines } == true, reviewed.size > 500, reviewed)
+            reviewed.firstOrNull()?.let { it + 1 in options.ignoredHeadingLines } == true, reviewed.size > 500, reviewed,
+            headingVolumes = inheritedVolumes)
     }
 }
