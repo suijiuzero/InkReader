@@ -215,7 +215,8 @@ class PreparedTxt(val text: IndexedText, val encoding: CharsetDetector.Result, v
     }
     private val duplicateHeaderCuts by lazy {
         plan.omittedHeadingLines.sorted().map { index ->
-            text.starts[index] to (text.starts.getOrNull(index + 1) ?: text.ends[index])
+            val following = index + if (index < text.lines.lastIndex && text.lines[index + 1].isBlank()) 2 else 1
+            text.starts[index] to (text.starts.getOrNull(following) ?: text.ends[index])
         }
     }
     private fun omitDuplicateHeaders(pieces: List<Piece>): List<Piece> {

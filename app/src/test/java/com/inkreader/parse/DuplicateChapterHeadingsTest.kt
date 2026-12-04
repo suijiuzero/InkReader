@@ -49,7 +49,7 @@ class DuplicateChapterHeadingsTest {
         val options = SplitOptions(cleanWatermark = false)
         val parts = ChapterSplitter.split(raw, options = options)
         assertEquals(listOf(58, 59, 60), parts.map { ChapterSplitter.chapterOrderFromTitle(it.title) })
-        assertEquals("正文\n\n\n$body", parts[1].content)
+        assertEquals("正文\n\n$body", parts[1].content)
         val dir = Files.createTempDirectory("ink-content-marker").toFile()
         try {
             IndexedTxtStore(dir).withDocument("sample.txt", options, { raw.byteInputStream() }) { doc ->

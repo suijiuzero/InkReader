@@ -115,6 +115,10 @@ class AuditInstrumentation : Instrumentation() {
                 val report = runBlocking { JointStructureChecks.run(isolated) }
                 results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
+            if (auditArguments?.getString("backupTxtChapters") == "true") {
+                val report = runBlocking { BackupTxtChapterChecks.run(isolated, File(targetContext.cacheDir, "backup-txt-chapters")) }
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
+            }
             if (auditArguments?.getString("seriesFormats") == "true") {
                 val report = runBlocking { SeriesFormatChecks.run(isolated, File(targetContext.cacheDir, "format-inputs")) }
                 results.putString("stream", report.toString(2)); finishAudit(-1, results); return

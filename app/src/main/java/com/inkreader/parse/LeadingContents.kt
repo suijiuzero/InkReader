@@ -104,8 +104,14 @@ internal object LeadingContents {
             "$activeVolume|${contentsKey(lines[candidate])}"
         }
         // Repeated chapter numbers in different volumes are distinct contents entries.
-        val seen = HashSet<String>()
-        val duplicate = (tocStart until end).firstOrNull { !seen.add(keys[it]) }
+        val seen = HashMap<String, MutableSet<String>>()
+        val duplicate = (tocStart until end).firstOrNull { index ->
+            val caption = ChapterSplitter.contentsCaption(lines[candidates[index]])
+            val captions = seen.getOrPut(keys[index]) { HashSet() }
+            val repeated = captions.any { it == caption || it.isEmpty() || caption.isEmpty() }
+            captions += caption
+            repeated
+        }
         val tocEnd = duplicate ?: end
         if (tocEnd - tocStart + labelCandidate < MIN_ENTRIES - 1) return candidates
         // A missing entry must leave the cursor in place for later entries. Record

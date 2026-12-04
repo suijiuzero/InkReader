@@ -261,6 +261,7 @@ object ChapterSplitter {
 
     private const val SENT_END = "。！？；…”』」）) "
     private const val TITLE_FORBIDDEN_END = "。！？，；："
+    private val punctuatedChapter = Regex("^第\\s*[$KANJI_DIGITS]{1,10}\\s*[章回话話](?:\\s+|[:：])\\S.*[。！？]$")
     private const val SENTENCE_PUNCT = "。！？；，、："
 
     private const val FALLBACK_CHARS = 18000
@@ -577,6 +578,7 @@ object ChapterSplitter {
         val ownsStrings = lines is ArrayList<*>
         var cacheBytes = 0
         var sourceLabelLines: MutableSet<Int>? = null
+        var hasFractionalAct = false
         val canonical = object : AbstractList<String>() {
             override val size get() = lines.size
             override fun get(index: Int): String {
@@ -589,6 +591,11 @@ object ChapterSplitter {
                     labels += index
                 }
                 val value = if (!mayBeHeading(trimmed)) trimmed else headingText(trimmed)
+                // The ordinary pass visits every unfenced line already. Only pay
+                // for act-sequence validation when that pass saw a possible decimal act.
+                if (!hasFractionalAct && value.startsWith('第') && '.' in value && ('幕' in value || '折' in value) &&
+                    FractionalActHeadings.isFractional(value))
+                    hasFractionalAct = true
                 // In-memory source lines already own these strings. Only charge newly
                 // retained text, including representatives read from a disk-backed view.
                 val cost = if (value.isEmpty() || ownsStrings && value === original) 0 else 48 + value.length * 2
@@ -603,22 +610,26 @@ object ChapterSplitter {
             lines.indices.filter { !fenced[it] && extractVolumeTitle(canonical[it]) != null }
         }
         val bodyLengths by lazy(LazyThreadSafetyMode.NONE) { trimmedLengthPrefix(lines) }
-        val global = chooseTitleLines(lines, canonical, fenced, totalChars, options.mode)
+        val ordinaryGlobal = chooseTitleLines(lines, canonical, fenced, totalChars, options.mode)
+        val acts = if (hasFractionalAct && options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE))
+            FractionalActHeadings.find(lines, canonical, fenced) { bodyLengths } else emptyList()
+        val actSet = acts.toHashSet()
+        val global = acts.ifEmpty { ordinaryGlobal }
         val exporterHeads = if (options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE, SplitMode.STRICT_CHAP) &&
             sourceLabelLines?.let { labels -> global.asSequence().filter { it in labels }.take(3).count() >= 3 } == true)
             sourceLabeledHeadings(lines, canonical, fenced) else emptySet()
-        val regionalHeads = if (options.mode == SplitMode.SMART || options.mode == SplitMode.IN_FILE) {
+        val regionalHeads = if (acts.isEmpty() && (options.mode == SplitMode.SMART || options.mode == SplitMode.IN_FILE)) {
             regionalTitleLines(lines, canonical, fenced, global, options.mode, volumeLines)
         } else global
         val regionalCandidates = when (options.mode) {
             SplitMode.SMART, SplitMode.IN_FILE, SplitMode.NUMBERED ->
-                augmentFlexibleHeadings(lines, canonical, fenced, regionalHeads, bodyLengths)
+                if (acts.isEmpty()) augmentFlexibleHeadings(lines, canonical, fenced, regionalHeads, bodyLengths) else regionalHeads
             else -> regionalHeads
         }
         val skippedToc = leadingTocLines(lines, canonical, fenced)
-        val hierarchy = if (options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE, SplitMode.NUMBERED))
+        val hierarchy = if (acts.isEmpty() && options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE, SplitMode.NUMBERED))
             hierarchicalHeadings(lines, canonical, fenced, skippedToc, bodyLengths) else emptySet()
-        val series = if (options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE) &&
+        val series = if (acts.isEmpty() && options.mode in setOf(SplitMode.SMART, SplitMode.IN_FILE) &&
             regionalCandidates.asSequence().filter { isNumberedChapterTitle(lines[it]) }.take(2).count() < 2)
             SeriesHeadings.find(lines, fenced, bodyLengths) else SeriesHeadings.Result()
         val natural = if (options.detectUnnumberedTitles && regionalCandidates.isEmpty() && series.headings.isEmpty() &&
@@ -640,7 +651,7 @@ object ChapterSplitter {
                 score = 74, reasons = decision.reasons + HeadingReason.UNNUMBERED_TITLE)
             if (decision.line - 1 in hierarchy) scored[i] = decision.copy(
                 score = maxOf(74, decision.score), reasons = decision.reasons + HeadingReason.NUMBER_SEQUENCE, accepted = true)
-            if (decision.line - 1 in series.headings) scored[i] = decision.copy(
+            if (decision.line - 1 in series.headings || decision.line - 1 in actSet) scored[i] = decision.copy(
                 score = maxOf(86, decision.score), reasons = decision.reasons + HeadingReason.NUMBER_SEQUENCE, accepted = true)
         }
         val existing = scored.map { it.line - 1 }.toHashSet()
@@ -691,6 +702,7 @@ object ChapterSplitter {
         // 两行都会被判为标题，导致前一个成为空章（实测某书 1359 处）。
         val protected = (options.forcedHeadingLines + options.ignoredHeadingLines).mapTo(HashSet()) { it - 1 }
         val collapsed = collapseGluedHeadings(lines, duplicates.headings, protected)
+            .let { removeClosingHeadings(lines, it, protected) }
             .let { promotePartsInOversizedGaps(lines, it, protected, fenced) }
         val kept = collapsed.toHashSet()
         val resolvedDecisions = decisions.map { decision ->
@@ -700,6 +712,17 @@ object ChapterSplitter {
         collapsed.filter { line -> resolvedDecisions.none { it.line == line + 1 } }.take(500 - resolvedDecisions.size).forEach { line ->
             resolvedDecisions += HeadingDecision(line + 1, lines[line].trim(), 90, setOf(HeadingReason.TITLE_SHAPE), true)
         }
+        val actVolumes = if (acts.isEmpty()) emptyMap() else {
+            val labels = HashMap<Int, String>(); var volume = ""; var cursor = 0
+            for (line in acts) {
+                while (cursor < line) {
+                    val value = canonical[cursor++]
+                    if (!FractionalActHeadings.matches(value)) extractVolumeTitle(value)?.let { volume = it }
+                }
+                labels[line] = volume
+            }
+            labels
+        }
         return ChapterPlan(collapsed, resolvedDecisions.sortedBy { it.line }, unresolvedGaps(lines, collapsed).take(100),
             skippedToc.count { !LeadingContents.isLabel(canonical[it]) },
             skippedToc.isNotEmpty() || selected.firstOrNull()?.let { it + 1 in options.ignoredHeadingLines } == true,
@@ -707,7 +730,7 @@ object ChapterSplitter {
             scored.filter { !it.accepted || it.score < 74 || HeadingReason.SEQUENCE_ALTERNATIVE in it.reasons ||
                 HeadingReason.UNNUMBERED_TITLE in it.reasons }.map { it.line - 1 }.toSet(),
             scored.filter { HeadingReason.MODEL_SUGGESTION in it.reasons }.map { it.line - 1 }.toSet(),
-            (duplicates.omitted + series.omitted).filterNotTo(HashSet()) { it in protected })
+            (duplicates.omitted + series.omitted).filterNotTo(HashSet()) { it in protected }, headingVolumes = actVolumes)
     }
 
     /** Prefer explicit part boundaries to character-count cuts inside an oversized chapter. */
@@ -771,10 +794,32 @@ object ChapterSplitter {
                     } -> remove += next
                 nextNumber > 1 && number > nextNumber && headingSubtitle(first) == headingSubtitle(second) &&
                     hasFollowingBody() -> remove += cur
+                // A stale metadata label directly before the real title must not create
+                // an empty chapter. Require both neighboring numbers and protect subparts.
+                number == nextNumber && first != second &&
+                    ordinaryChapterSortNumber(first) == ordinaryChapterSortNumber(second) &&
+                    !headerSubpart.containsMatchIn(first) && !headerSubpart.containsMatchIn(second) &&
+                    headings.getOrNull(k - 1)?.let { chapterOrderFromTitle(lines[it]) } == number - 1 &&
+                    headings.getOrNull(k + 2)?.let { chapterOrderFromTitle(lines[it]) } == number + 1 &&
+                    hasFollowingBody() -> remove += cur
             }
         }
         return headings.filterNot { it in remove }
     }
+
+    private val headerSubpart = Regex("[（(【\\[].*[）)】\\]]$")
+    private val chapterEnd = Regex("^第\\s*[$KANJI_DIGITS]{1,10}\\s*[章回话話节節幕折]\\s*(?:完|終|终|结束|結束|(?i:end))$")
+    private fun removeClosingHeadings(lines: List<String>, headings: List<Int>, protected: Set<Int>): List<Int> =
+        headings.filterIndexed { index, line ->
+            val previous = headings.getOrNull(index - 1)
+            if (line in protected || previous == null || lineCharacters(lines, line, true) > 60 ||
+                !chapterEnd.matches(headingText(lines[line])) ||
+                ordinaryChapterSortNumber(lines[line]) != ordinaryChapterSortNumber(lines[previous])) true
+            else (line + 1 until (headings.getOrNull(index + 1) ?: lines.size)).any {
+                if (it and 511 == 0) ParseCancellation.checkpoint()
+                lineCharacters(lines, it, true) > 0
+            }
+        }
 
     /** 去掉开头的「第X章/回/节」与空白，只留章名，用于判断两行是不是同一章的重复。 */
     private val subtitleChapterPrefix = Regex("^第\\s*[0-9０-９一二三四五六七八九十百千零两〇○]{1,10}\\s*[章回节節话話卷][\\s:：、.]*")
@@ -1174,6 +1219,8 @@ object ChapterSplitter {
         headingVolumes: Map<Int, String> = emptyMap()
     ): List<Part> {
         val parts = ArrayList<Part>()
+        val omittedLines = if (omittedHeadingLines.isEmpty()) emptySet() else omittedHeadingLines +
+            omittedHeadingLines.mapNotNull { (it + 1).takeIf { next -> next in lines.indices && lines[next].isBlank() } }
 
         // 扫描第一个章节标题之前是否已经出现了「第一卷 xxx」
         var activeVolume = ""
@@ -1182,7 +1229,7 @@ object ChapterSplitter {
         }
 
         // 第一个标题之前的内容作为前言
-        val head = (0 until chosen.first()).filterNot { it in omittedHeadingLines }.joinToString("\n") { lines[it] }.trim()
+        val head = (0 until chosen.first()).filterNot { it in omittedLines }.joinToString("\n") { lines[it] }.trim()
         if (head.isNotEmpty() && head.length >= 200 && !mergeLeadingBody) {
             val hTitle = guessHeadTitle(head)
             val hBody = if (cleanWatermark) cleanBodyWatermarks(head) else head
@@ -1211,8 +1258,8 @@ object ChapterSplitter {
                 if (volumeLabels[i].isNotBlank()) activeVolume = volumeLabels[i]
             }
 
-            val bodyLines = if (omittedHeadingLines.isEmpty()) lines.subList(lineIdx + 1, endIdx)
-                else (lineIdx + 1 until endIdx).filterNot { it in omittedHeadingLines }.map { lines[it] }
+            val bodyLines = if (omittedLines.isEmpty()) lines.subList(lineIdx + 1, endIdx)
+                else (lineIdx + 1 until endIdx).filterNot { it in omittedLines }.map { lines[it] }
             val hasNext = i + 1 < chosen.size
             val (keptLines, peeled) =
                 if (hasNext && !preserveBoundaries) peelTrailingUpperTitles(bodyLines) else bodyLines to emptyList()
@@ -1359,7 +1406,8 @@ object ChapterSplitter {
 
     // ---------------------------------------------------------------- 编号缺口局部补查
 
-    private data class ContinuityHeading(val number: Int, val kind: String, val stem: String, val segment: Int, val end: Int = number)
+    private data class ContinuityHeading(val number: Int, val kind: String, val stem: String, val segment: Int,
+        val end: Int = number, val caption: String = "")
     private val gapCnMarker = Regex("^(?:第\\s*)?($SPACED_CN_NUMBER)\\s*([章回話话齣出])")
     private val gapEnMarker = Regex("^(?i:$EN_CHAPTER_WORDS)$EN_NUMBER($NUM)")
     private val gapLabel = Regex("^(?:[A-Za-z]{1,8}|[正文免费收费公众订阅VIP上架]{1,6})(?:\\s+|\\s*:\\s*)(?=第)")
@@ -1409,7 +1457,8 @@ object ChapterSplitter {
         val suffix = segmentSuffix.find(normalized)
         val segment = suffix?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.let { "上中下".indexOf(it) } ?: -1
         val stem = numberSpaces.replace(if (suffix == null) normalized else normalized.removeRange(suffix.range), "")
-        return ContinuityHeading(number, kind, stem, segment, HeadingNumbers.interval(raw)?.last ?: number)
+        return ContinuityHeading(number, kind, stem, segment, HeadingNumbers.interval(raw)?.last ?: number,
+            subtitle.lowercase(java.util.Locale.ROOT).filterNot { it.isWhitespace() || it in ":：.、—–-" })
     }
 
     /**
@@ -1661,6 +1710,7 @@ object ChapterSplitter {
         fenced: BooleanArray = fencedLines(lines)
     ): List<Int> {
         val out = ArrayList<Int>()
+        val punctuated = HashSet<Int>()
         val adjacentWithoutBody = HashSet<Int>()
         var inExplicitList = false
         for (i in lines.indices) {
@@ -1678,7 +1728,14 @@ object ChapterSplitter {
             val t = if (canonical) LeadingContents.withoutPageNumber(canonicalText) else canonicalText
             if (t.isEmpty() || t.length > (if (canonical && !contextGated) 180 else 44)) continue
             // 标题行不应以句末标点结尾（那更像正文）
-            if (TITLE_FORBIDDEN_END.indexOf(t.last()) >= 0) continue
+            if (TITLE_FORBIDDEN_END.indexOf(t.last()) >= 0) {
+                if (!canonical || contextGated || t.last() !in "。！？" || t.length > 80 || !t.startsWith('第') ||
+                    !punctuatedChapter.matches(t) || (i > 0 && lines[i - 1].isNotBlank()) ||
+                    (i < lines.lastIndex && lines[i + 1].isNotBlank())) continue
+                val tail = gapCnMarker.find(t)?.let { t.substring(it.range.last + 1).trimStart() }.orEmpty()
+                if (tail.firstOrNull()?.let { it in REFERENCE_CONNECTORS } == true || REFERENCE_PHRASES.any { tail.startsWith(it) }) continue
+                punctuated += i
+            }
             // 正文里引用某一章：「第一章里提到的…」「第三章的约定」，不是标题
             if (patterns.none { matchesHeadingPattern(it, t) }) continue
             if (looksLikeChapterReference(t)) continue
@@ -1703,7 +1760,18 @@ object ChapterSplitter {
             out += i
         }
         val coherent = out.filterIndexed { index, line ->
-            if (lines[line].trim().length <= 44) true
+            if (line in punctuated) {
+                val number = chapterOrderFromTitle(lines[line])
+                val before = out.getOrNull(index - 1)?.let { chapterOrderFromTitle(lines[it]) }
+                val after = out.getOrNull(index + 1)?.let { chapterOrderFromTitle(lines[it]) }
+                var body = 0
+                val end = out.getOrNull(index + 1) ?: lines.size
+                for (i in line + 1 until end) {
+                    body += lineCharacters(lines, i, true)
+                    if (body >= 160) break
+                }
+                number != null && (before == number - 1 || after == number + 1) && body >= 160
+            } else if (lines[line].trim().length <= 44) true
             else {
                 val number = chapterOrderFromTitle(lines[line])
                 val before = out.getOrNull(index - 1)?.let { chapterOrderFromTitle(lines[it]) }
@@ -1734,6 +1802,12 @@ object ChapterSplitter {
         val heading = continuityHeading(title, relaxed = true)
         return if (heading != null) "${heading.kind}:${heading.number}:${heading.end}:${heading.segment}"
         else headingText(title).lowercase().filterNot { it.isWhitespace() || it in ":：.、—–-" }
+    }
+
+    internal fun contentsCaption(raw: String): String {
+        val title = LeadingContents.withoutPageNumber(cleanChapterTitle(raw))
+        return continuityHeading(title, relaxed = true)?.caption
+            ?: headingText(title).lowercase().filterNot { it.isWhitespace() || it in ":：.、—–-" }
     }
 
     internal fun isContentsEntry(title: String): Boolean {
