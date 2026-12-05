@@ -59,7 +59,8 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
               file TEXT DEFAULT '',
               chars INTEGER DEFAULT 0,
               source TEXT DEFAULT '',
-              volume TEXT DEFAULT ''
+              volume TEXT DEFAULT '',
+              read_progress REAL NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -128,6 +129,14 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
         if (old < 7) {
             addColumn(db, "books", "reader_background", "TEXT DEFAULT NULL")
             createReaderBackgrounds(db)
+        }
+        if (old < 8 && new >= 8) {
+            addColumn(db, "chapters", "read_progress", "REAL NOT NULL DEFAULT 0")
+            // 旧库只知道最后位置，不能据此把跳过的章节标为已读。
+            db.execSQL("""UPDATE chapters SET read_progress=MIN(0.999999, MAX(0.0,
+                (SELECT last_offset * 1.0 FROM books WHERE books.id=chapters.book_id) / chars))
+                WHERE chars>0 AND EXISTS(SELECT 1 FROM books WHERE books.id=chapters.book_id
+                AND books.last_read>0 AND books.last_chapter=chapters.idx AND books.last_offset>0)""")
         }
     }
 
@@ -358,6 +367,7 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
             put("chars", ch.charCount)
             put("source", ch.sourceName)
             put("volume", ch.volume)
+            put("read_progress", ch.readProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f)
         }
         return writableDatabase.insertOrThrow("chapters", null, cv)
     }
@@ -365,6 +375,25 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
     fun chapterOf(bookId: Long, chapterId: Long): Chapter? = readableDatabase.rawQuery(
         "SELECT * FROM chapters WHERE book_id=? AND id=?", arrayOf(bookId.toString(), chapterId.toString())
     ).use { if (it.moveToFirst()) chapterFrom(it) else null }
+
+    /** Stable chapter IDs prevent delayed saves from marking a different chapter after a reorder. */
+    fun recordChapterReads(bookId: Long, reads: Map<Long, com.inkreader.data.model.ChapterRead>) {
+        if (reads.isEmpty()) return
+        inTransaction {
+            writableDatabase.compileStatement("UPDATE chapters SET read_progress=MAX(read_progress,?) WHERE book_id=? AND id=? AND file=?").use { statement ->
+                reads.forEach { (chapterId, read) ->
+                    val progress = read.progress
+                    if (progress.isFinite() && progress > 0f) {
+                        statement.bindDouble(1, progress.coerceAtMost(1f).toDouble())
+                        statement.bindLong(2, bookId)
+                        statement.bindLong(3, chapterId)
+                        statement.bindString(4, read.fileName)
+                        statement.executeUpdateDelete()
+                    }
+                }
+            }
+        }
+    }
 
     fun chaptersOf(bookId: Long): List<Chapter> {
         readableDatabase.rawQuery(
@@ -391,6 +420,8 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
         val cv = ContentValues().apply {
             put("file", fileName)
             put("chars", chars)
+            // Changed content cannot inherit a completed flag from the old chapter.
+            put("read_progress", 0f)
         }
         writableDatabase.update("chapters", cv, "id=?", arrayOf(id.toString()))
     }
@@ -441,7 +472,8 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
         sourceName = c.getString(c.getColumnIndexOrThrow("source")) ?: "",
         volume = c.getColumnIndex("volume").let { i ->
             if (i >= 0) c.getString(i) ?: "" else ""
-        }
+        },
+        readProgress = c.getFloat(c.getColumnIndexOrThrow("read_progress")).coerceIn(0f, 1f)
     )
 
     // ---------------- Mark ----------------
@@ -521,6 +553,6 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
 
     companion object {
         private const val DB_NAME = "ink_reader.db"
-        private const val DB_VERSION = 7
+        private const val DB_VERSION = 8
     }
 }

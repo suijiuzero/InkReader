@@ -3,6 +3,7 @@ package com.inkreader.ui.reader
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -13,6 +14,7 @@ import com.inkreader.AppContainer
 import com.inkreader.R
 import com.inkreader.data.model.Book
 import com.inkreader.data.model.Chapter
+import com.inkreader.data.model.ChapterRead
 import com.inkreader.data.model.Mark
 import com.inkreader.data.model.MarkType
 import com.inkreader.data.model.PageMode
@@ -76,6 +78,36 @@ class ReaderSession(
         private set
     var chapters by mutableStateOf<List<Chapter>>(emptyList())
         private set
+    private val chapterReads = mutableStateMapOf<Long, Float>()
+    private val pendingChapterReads = mutableMapOf<Long, ChapterRead>()
+    fun chapterReadProgress(index: Int): Float = chapters.getOrNull(index)?.let {
+        maxOf(it.readProgress, chapterReads[it.id] ?: 0f)
+    } ?: 0f
+
+    suspend fun refreshChapterReads() {
+        flushProgress()
+        repo.chapters(bookId).forEach { chapter ->
+            if (chapter.readProgress > (chapterReads[chapter.id] ?: 0f)) chapterReads[chapter.id] = chapter.readProgress
+        }
+    }
+
+    private fun recordChapterRead(progress: Float) {
+        val chapter = currentChapter ?: return
+        if (!progress.isFinite() || progress <= chapterReadProgress(chapterIndex)) return
+        val next = progress.coerceIn(0f, 1f)
+        chapterReads[chapter.id] = next
+        pendingChapterReads[chapter.id] = ChapterRead(chapter.fileName, next)
+    }
+
+    private fun visibleTextEnd(): Int = blocks.lastOrNull()?.let { it.start + it.text.length }
+        ?.coerceAtMost(chapterText.length) ?: chapterText.length
+
+    /** Scroll layout reports the last actually visible character, separately from the restore anchor. */
+    fun recordScrollRead(endOffset: Int) {
+        if (prefs.pageMode != PageMode.SCROLL || jumpRequest != null || changingChapter || chapterText.isEmpty()) return
+        recordChapterRead(endOffset.toFloat() / visibleTextEnd().coerceAtLeast(1))
+        saveProgress()
+    }
     var chapterIndex by mutableStateOf(0)
         private set
     var chapterText by mutableStateOf("")
@@ -186,6 +218,8 @@ class ReaderSession(
     private var pendingDensity: Density? = null
     private var pendingDirection = androidx.compose.ui.unit.LayoutDirection.Ltr
     private var pendingOffset: Int? = null
+    /** Keep the same character through cascaded font/viewport measurements. */
+    private var relayoutAnchor: Int? = null
     private var pendingPageSeek: BookPageTarget? = null
     var navigationRevision by mutableIntStateOf(0)
         private set
@@ -395,6 +429,7 @@ class ReaderSession(
     ) {
         val chs = chapters
         if (chs.isEmpty() || index !in chs.indices) return
+        relayoutAnchor = null
         pendingPageSeek = pageTarget
         pageTurn = null
         chapterLoadJob?.cancel()
@@ -540,7 +575,7 @@ class ReaderSession(
     ) {
         val changed = this.pendingWidth != widthPx || this.pendingHeight != heightPx ||
             this.pendingStyle?.copy(color = style.color) != style || this.measurer !== measurer || this.pendingDensity != density || this.pendingDirection != direction
-        val anchor = currentOffset()
+        val anchor = relayoutAnchor ?: currentOffset()
         this.workerMeasurerFactory = workerFactory
         this.measurer = measurer
         this.pendingStyle = style
@@ -549,6 +584,7 @@ class ReaderSession(
         this.pendingDensity = density
         this.pendingDirection = direction
         if (changed) {
+            relayoutAnchor = anchor
             navigationRevision++
             pageTurn = null
             // 排版上下文变了，邻章缓存里的页码全部作废
@@ -831,6 +867,7 @@ class ReaderSession(
 
     fun onUserPage(index: Int) {
         if (index == pageIndex) return
+        relayoutAnchor = null
         pageIndex = index
         saveProgress()
     }
@@ -896,6 +933,7 @@ class ReaderSession(
 
     /** Previewing is metadata only; the released target paginates at most the selected chapter. */
     fun seekToPage(target: BookPageTarget) {
+        relayoutAnchor = null
         if (target.chapterIndex !in chapters.indices) return
         navigationRevision++
         pageTurn = null
@@ -911,6 +949,7 @@ class ReaderSession(
 
     fun jumpToOffset(offset: Int) {
         if (offset < 0) return
+        relayoutAnchor = null
         navigationRevision++
         pageTurn = null
         pendingPageSeek = null
@@ -932,6 +971,7 @@ class ReaderSession(
     }
 
     fun updateScrollOffset(offset: Int) {
+        if (jumpRequest == null && offset != scrollOffset) relayoutAnchor = null
         if (jumpRequest == null && offset != scrollOffset) pendingPageSeek = null
         scrollOffset = offset
     }
@@ -980,7 +1020,7 @@ class ReaderSession(
     }
 
     private data class ProgressPosition(val chapter: Int, val offset: Int, val progress: Float)
-    private data class ProgressRequest(val position: ProgressPosition, val token: Long)
+    private data class ProgressRequest(val position: ProgressPosition, val token: Long, val reads: Map<Long, ChapterRead>)
     private val progressWriter = CoalescingWriter<ProgressRequest>(container.scope,
         onError = { error ->
             container.diagnostics.record(com.inkreader.data.diagnostics.UsageDiagnostics.Event.SAVE_FAILURE)
@@ -990,7 +1030,11 @@ class ReaderSession(
         }
     ) { request ->
         val (idx, off, progress) = request.position
-        repo.updateProgress(bookId, idx, off, progress, request.token)
+        repo.updateProgress(bookId, idx, off, progress, request.token, request.reads)
+        request.reads.forEach { (id, value) ->
+            val pending = pendingChapterReads[id]
+            if (pending != null && pending.fileName == value.fileName && pending.progress <= value.progress) pendingChapterReads.remove(id)
+        }
         if (idx == chapterIndex && off == currentOffset()) {
             book = book?.copy(lastChapterIndex = idx, lastCharOffset = off, progress = progress)
         }
@@ -998,9 +1042,19 @@ class ReaderSession(
 
     fun saveProgress() {
         if (book == null || chapters.isEmpty() || pendingPageSeek != null) return
+        // Pending offsets refer to a page that has not been laid out yet.
+        if (prefs.pageMode == PageMode.PAGE && pendingOffset == null) {
+            val end = pages.getOrNull(pageIndex)?.endOffset ?: 0
+            recordChapterRead(end.toFloat() / visibleTextEnd().coerceAtLeast(1))
+        }
+        else if (prefs.pageMode == PageMode.SCROLL) {
+            recordChapterRead(currentOffset().toFloat() / chapterText.length.coerceAtLeast(1))
+        }
         val position = ProgressPosition(chapterIndex, currentOffset(), bookProgress())
         val token = repo.newProgressToken(bookId)
-        progressWriter.submit(ProgressRequest(position, token))
+        // Every replacement request includes all unacknowledged chapter reads, so coalescing
+        // fast cross-chapter navigation cannot discard the chapter we just finished.
+        progressWriter.submit(ProgressRequest(position, token, pendingChapterReads.toMap()))
     }
 
     /**
@@ -1020,12 +1074,13 @@ class ReaderSession(
             next.paraSpacing != prefs.paraSpacing || next.font != prefs.font || next.margin != prefs.margin ||
             next.firstLineIndent != prefs.firstLineIndent || next.letterSpacing != prefs.letterSpacing || modeChanged
         // 换翻页方式前先记下旧模式下的位置，否则两套坐标会互相打架
-        val anchor = currentOffset()
+        val anchor = relayoutAnchor ?: currentOffset()
         prefs = next
         // 偏好全局一套：改完当场落盘，其他书与书架外观一起跟着变
         if (persist) container.prefs.save(next)
         if (themeChanged) container.library.syncUiTheme()
         if (!layoutChanged) return
+        relayoutAnchor = anchor
         navigationRevision++
         pageTurn = null
         invalidateNeighbors()
@@ -1156,6 +1211,7 @@ class ReaderSession(
             return
         }
         scope.launch(errors) {
+            flushProgress()
             val newId = repo.splitChapterAt(bookId, ch.id, offset)
             if (newId == null) {
                 onResult(false)
@@ -1163,6 +1219,8 @@ class ReaderSession(
             }
             book = repo.book(bookId)
             chapters = repo.chapters(bookId)
+            chapterReads.remove(ch.id)
+            pendingChapterReads.remove(ch.id)
             marks = repo.marks(bookId)
             invalidateNeighbors()
             pageCountSignature = ""
@@ -1211,6 +1269,7 @@ class ReaderSession(
         if (prefs.pageMode == PageMode.SCROLL) return
         val idx = Paginator.pageForOffset(pages, offset)
         if (idx != pageIndex && idx in pages.indices) {
+            relayoutAnchor = null
             pageIndex = idx
         }
     }

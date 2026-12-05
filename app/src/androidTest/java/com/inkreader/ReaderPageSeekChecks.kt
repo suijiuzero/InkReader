@@ -127,6 +127,74 @@ object ReaderPageSeekChecks {
                 (session.pages.getOrNull(page)?.startOffset ?: if (page == 0 && session.chapterText.isBlank()) 0 else -1) == session.currentOffset()) { "Page did not remain at the released target" }
         }
         try {
+            checkCase("chapter history survives skipped chapters, completed rereads, partial reads and reopening") {
+                val historyBook = repo.createManualBook("INDEPENDENT_CHAPTER_HISTORY", "")
+                try {
+                    val firstHistory = repo.chapters(historyBook).single()
+                    val body = (1..130).joinToString("\n\n") { "独立阅读进度测试 $it。沿着山路翻阅书卷，不应把未打开的章节标记成已读。" } + "\n\n"
+                    repo.saveChapterText(firstHistory, body)
+                    repeat(5) { i ->
+                        val id = repo.addEmptyChapter(historyBook, "History chapter ${i + 2}")
+                        repo.saveChapterText(repo.chapters(historyBook).single { it.id == id }, body)
+                    }
+                    val session = mount(id = historyBook)
+                    seek(session, 0, session.pageSeekMap.pagesInChapter(0)!! - 1)
+                    seek(session, 1, session.pageSeekMap.pagesInChapter(1)!! - 1)
+                    seek(session, 4, 2)
+                    withContext(Dispatchers.Main) { session.flushProgress() }
+                    var values = repo.chapters(historyBook).map { it.readProgress }
+                    check(values[0] == 1f && values[1] == 1f && values[2] == 0f && values[3] == 0f && values[4] > 0f && values[4] < 1f && values[5] == 0f) { "Wrong history $values" }
+                    val furthest = values[4]
+                    click(context.getString(R.string.reader_toc))
+                    val partialLabel = context.getString(R.string.sheets_toc_current_read_percent,
+                        com.inkreader.ui.component.chapterReadPercent(furthest)!!)
+                    await("Partly read chapter percentage absent from contents") { find(partialLabel) != null }
+                    click("History chapter 5")
+                    await("Contents jump failed") { !session.changingChapter && session.chapterIndex == 4 }
+                    if (find(context.getString(R.string.reader_book_page_progress)) == null) tapBody()
+                    seek(session, 4, 0)
+                    seek(session, 1, 0)
+                    withContext(Dispatchers.Main) { session.flushProgress() }
+                    check(repo.chapters(historyBook)[1].readProgress == 1f)
+                    check(repo.chapters(historyBook)[4].readProgress == furthest)
+                    val reopened = mount(id = historyBook)
+                    check(reopened.chapterReadProgress(1) == 1f && reopened.chapterReadProgress(2) == 0f && reopened.chapterReadProgress(4) == furthest)
+                    seek(reopened, 4, reopened.pageSeekMap.pagesInChapter(4)!! - 1)
+                    withContext(Dispatchers.Main) { reopened.flushProgress() }
+                    values = repo.chapters(historyBook).map { it.readProgress }
+                    check(values[4] == 1f && values[2] == 0f && values[3] == 0f)
+                    check(com.inkreader.ui.component.chapterReadPercent(values[4]) == null)
+                    click(context.getString(R.string.reader_toc))
+                    await("Completed chapter absent from contents") { find("History chapter 5") != null }
+                    check(find(context.getString(R.string.sheets_toc_current_read_percent, 100)) == null)
+                    val scrolling = mount(mode = PageMode.SCROLL, id = historyBook)
+                    main { scrolling.gotoChapter(2, 0) }
+                    await("Scroll chapter visible text was not recorded") {
+                        !scrolling.changingChapter && scrolling.chapterIndex == 2 && scrolling.chapterReadProgress(2) > 0f
+                    }
+                    check(scrolling.chapterReadProgress(3) == 0f)
+                    main { scrolling.jumpToOffset(body.length - 5) }
+                    await("Scroll chapter end did not finish the chapter") {
+                        details = "scroll chapter=${scrolling.chapterIndex}, offset=${scrolling.currentOffset()}, jump=${scrolling.jumpRequest}, reads=${scrolling.chapters.indices.map(scrolling::chapterReadProgress)}"
+                        scrolling.chapterReadProgress(2) == 1f
+                    }
+                    withContext(Dispatchers.Main) { scrolling.flushProgress() }
+                    check(repo.chapters(historyBook)[2].readProgress == 1f && repo.chapters(historyBook)[3].readProgress == 0f)
+                    val screen = Rect().also { runner.uiAutomation.rootInActiveWindow.getBoundsInScreen(it) }
+                    val down = SystemClock.uptimeMillis()
+                    val x = screen.exactCenterX()
+                    val startY = screen.height() * .60f
+                    touch(MotionEvent.ACTION_DOWN, x, startY, down)
+                    repeat(10) { step ->
+                        touch(MotionEvent.ACTION_MOVE, x, startY - screen.height() * .035f * (step + 1), down)
+                        Thread.sleep(20)
+                    }
+                    touch(MotionEvent.ACTION_UP, x, startY - screen.height() * .35f, down)
+                    await("Natural scroll did not advance into the next chapter") {
+                        scrolling.chapterIndex == 3 && !scrolling.changingChapter && scrolling.chapterReadProgress(3) > 0f
+                    }
+                } finally { repo.deleteBook(historyBook) }
+            }
             checkCase("all five themes and four animations seek within and across chapters without changing chapter buttons") {
                 for ((i, theme) in ReaderTheme.entries.withIndex()) {
                     val session = mount(theme, animation = PageAnimation.entries[i % PageAnimation.entries.size])

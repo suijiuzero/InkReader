@@ -62,6 +62,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     private var chapters: List<Chapter> = emptyList()
     private var chapterPos = 0
     private var text = ""
+    private var readTextLength = 0
     private var chapterLanguage = "zh-CN"
     private var phoneLanguage: String? = null
     private var sentences: List<IntRange> = emptyList()
@@ -240,6 +241,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             TtsBus.update { it.copy(computerVoice = connected != null, computerModel = computerModel.title) }
             chapterPos = index
             text = body
+            readTextLength = body.indexOfLast { !it.isWhitespace() }.plus(1).coerceAtLeast(1)
             chapterLanguage = SpeechLanguage.chapter(body)
             sentences = SentenceSplitter.split(body)
             sentencePos = if (offset < 0) sentences.lastIndex.coerceAtLeast(0) else if (offset > 0) {
@@ -341,6 +343,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                     if (generation == playbackGeneration && started && wantPlaying && player === audio) {
                         audio.release(); player = null
                         playerFile?.delete(); playerFile = null
+                        saveProgress(sentences.getOrNull(index)?.last?.plus(1))
                         sentencePos = index + 1
                         speakCurrent()
                     }
@@ -506,6 +509,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 val idx = parseId(utteranceId) ?: return@launch
                 if (!started || !wantPlaying) return@launch
                 if (idx < sentencePos) return@launch
+                saveProgress(sentences.getOrNull(idx)?.last?.plus(1))
                 val nextIdx = idx + 1
                 if (nextIdx < sentences.size) {
                     sentencePos = nextIdx
@@ -623,7 +627,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun saveProgress() {
+    private fun saveProgress(readEnd: Int? = null) {
         if (bookId <= 0L || chapters.isEmpty()) return
         val idx = chapterPos
         val off = sentences.getOrNull(sentencePos)?.first ?: 0
@@ -634,8 +638,10 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         val progress = ((doneChars + off) / total.toFloat()).coerceIn(0f, 1f)
         val savedBookId = bookId
         val token = repo.newProgressToken(savedBookId)
+        val chapterRead = ((readEnd ?: off).toFloat() / readTextLength.coerceAtLeast(1)).coerceIn(0f, 1f)
         (application as InkApp).container.scope.launch {
-            repo.updateProgress(savedBookId, idx, off, progress, token)
+            repo.updateProgress(savedBookId, idx, off, progress, token,
+                mapOf(ch.id to com.inkreader.data.model.ChapterRead(ch.fileName, chapterRead)))
         }
         TtsBus.update { it.copy(chapterIndex = idx) }
     }

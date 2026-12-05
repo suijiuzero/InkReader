@@ -44,7 +44,7 @@ class DocxParser {
         val relations = relationXml?.let { parseRelationships(it, entries, media) }.orEmpty()
         val paragraphs = parseDocument(doc, styles, relations)
         val parts = ChapterAssembler.assemble(
-            paragraphs.map { ChapterAssembler.Para(it.level, it.text) }
+            DocxMixedHeadings.complete(paragraphs.map { ChapterAssembler.Para(it.level, it.text) })
         )
         return Parsed(core?.first, core?.second, parts, paragraphs.map { it.text }, media.images)
     }

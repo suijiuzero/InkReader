@@ -23,15 +23,22 @@ object BackupTxtChapterChecks {
             for (i in 0 until specs.length()) {
                 val spec = specs.getJSONObject(i)
                 val caseId = spec.getInt("id")
-                val file = File(source, "corpus-$caseId.txt")
+                val extension = spec.optString("extension", "txt")
+                require(extension in setOf("txt", "docx"))
+                val filename = spec.optString("filename", "corpus-$caseId.$extension")
+                require(File(filename).name == filename && '\\' !in filename && filename.endsWith(".$extension"))
+                val file = File(source, filename)
                 val digest = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
                     .joinToString("") { "%02x".format(it.toInt() and 255) }
                 check(digest == spec.getString("sha256")) { "Private source changed: $caseId" }
-                val options = SplitOptions()
+                val options = SplitOptions(cleanWatermark = spec.optBoolean("cleanWatermark", true))
                 val imported = repo.importResumable(listOf(Uri.fromFile(file)), ImportMode.SEPARATE, null,
                     options, ImportOrder.AUTO) { _, _ -> }
                 check(imported.failed.isEmpty())
                 val id = imported.bookIds.single()
+                if (spec.has("bookTitle")) check(repo.book(id)!!.title == spec.getString("bookTitle")) {
+                    "Wrong book title: $caseId"
+                }
                 val chapters = repo.chapters(id)
                 check(chapters.size == spec.getInt("chapters")) { "Wrong chapter count: $caseId / ${chapters.size}" }
                 spec.optJSONArray("titles")?.let { expected ->

@@ -81,6 +81,7 @@ import com.inkreader.tts.TtsState
 import com.inkreader.ui.component.ChapterReadState
 import com.inkreader.ui.component.InkChip
 import com.inkreader.ui.component.chapterReadStateOf
+import com.inkreader.ui.component.chapterReadPercent
 import com.inkreader.ui.component.chapterTitleColor
 import com.inkreader.ui.component.InkFastScroller
 import com.inkreader.ui.component.InkIcon
@@ -306,11 +307,10 @@ fun TocDrawer(
     var tab by remember { mutableStateOf(TocTab.CHAPTERS) }
     val tags = session.pageTags()
 
-    // 阅读状态样式的数据源：墨阅没有逐章已读标记，状态一律按章节真实序号与
-    // 当前阅读位置（session.chapterIndex）的关系推导；当前章百分比来自
-    // session.chapterProgress()（按章内字数偏移算的真实章内进度）
-    val currentChapterPercent = (session.chapterProgress() * 100).toInt().coerceIn(0, 100)
-    fun readStateOf(idx: Int): ChapterReadState = chapterReadStateOf(idx, session.chapterIndex)
+    LaunchedEffect(session) { session.refreshChapterReads() }
+
+    fun readStateOf(idx: Int): ChapterReadState =
+        chapterReadStateOf(idx, session.chapterIndex, session.chapterReadProgress(idx))
 
     val defaultVolLabel = stringResource(R.string.sheets_toc_default_volume)
 
@@ -553,11 +553,7 @@ fun TocDrawer(
                                                 index = chapIdx,
                                                 title = c.title,
                                                 state = readStateOf(chapIdx),
-                                                currentPercent = if (chapIdx == session.chapterIndex) {
-                                                    currentChapterPercent
-                                                } else {
-                                                    null
-                                                },
+                                                currentPercent = chapterReadPercent(session.chapterReadProgress(chapIdx)),
                                                 indented = true,
                                                 onClick = { onJump(chapIdx, 0) }
                                             )
@@ -577,11 +573,7 @@ fun TocDrawer(
                                         index = i,
                                         title = c.title,
                                         state = readStateOf(i),
-                                        currentPercent = if (i == session.chapterIndex) {
-                                            currentChapterPercent
-                                        } else {
-                                            null
-                                        },
+                                        currentPercent = chapterReadPercent(session.chapterReadProgress(i)),
                                         indented = false,
                                         onClick = { onJump(i, 0) }
                                     )
@@ -691,7 +683,7 @@ private fun TocChapterRow(
             color = p.chapterTitleColor(state),
             modifier = Modifier.weight(1f)
         )
-        if (current && currentPercent != null) {
+        if (state != ChapterReadState.READ && currentPercent != null) {
             Spacer(Modifier.width(8.dp))
             Text(
                 text = stringResource(R.string.sheets_toc_current_read_percent, currentPercent),

@@ -3,19 +3,19 @@ package com.inkreader.ui.component
 import androidx.compose.ui.graphics.Color
 import com.inkreader.ui.theme.InkPalette
 
-/** 章节相对当前阅读位置的状态（章节行阅读状态样式，阅读器目录与章节管理共用）：已读完 / 正在读 / 未读 */
+/** 目录与章节管理共用的阅读状态；读完优先于当前位置高亮。 */
 enum class ChapterReadState { READ, CURRENT, UNREAD }
 
-/**
- * 按章节真实序号与当前阅读章序号推导状态。
- * 墨阅没有逐章已读标记，状态一律按位置推导：序号小于当前章为已读完、
- * 等于当前章为正在读、大于当前章为未读。判定只认真实序号，不认显示行号。
- */
-fun chapterReadStateOf(index: Int, currentIndex: Int): ChapterReadState = when {
-    index < currentIndex -> ChapterReadState.READ
+fun chapterReadStateOf(index: Int, currentIndex: Int, progress: Float): ChapterReadState = when {
+    progress >= 1f -> ChapterReadState.READ
     index == currentIndex -> ChapterReadState.CURRENT
     else -> ChapterReadState.UNREAD
 }
+
+/** 完成后只保留灰色样式；避免 99.9% 四舍五入成已读100%。 */
+fun chapterReadPercent(progress: Float): Int? =
+    if (!progress.isFinite() || progress <= 0f || progress >= 1f) null
+    else (progress * 100).toInt().coerceIn(0, 99)
 
 /**
  * 章节行标题色（阅读器目录与章节管理共用同一口径，别在两处各写一份）：

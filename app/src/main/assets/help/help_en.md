@@ -1,6 +1,8 @@
 # Ink Reader — User Guide
 
-For version 1.18.0. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
+For version 1.18.1. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
+
+Contents and chapter management remember each chapter's furthest reading position independently. Skipped chapters remain unread. Partly read chapters show their percentage; completed chapters turn grey with no percentage and stay completed when revisited. Older versions can migrate only the last known chapter position. Editing chapter content or splitting it again starts new records for changed chapters; undo and full backups preserve the corresponding records.
 
 Returning from a book or a child page restores the previous scroll position, including Settings after opening this guide. Grid and list views remember separate positions. Returning to search keeps the query and result position; closing search and opening it again starts fresh.
 
@@ -202,3 +204,6 @@ Choose solid or eight offline textures. Opacity ranges from 0–100%, initially 
 Changes apply to this book. Set as global makes the current background the default and lets this book follow it; other book overrides remain. Follow global clears this book’s override. Solid restores the current theme’s plain reading background. Deleting a custom image resets all backgrounds using it to solid.
 
 In scrolling mode the background stays fixed in the viewport. Slide, cover and fold move it with the page, including automatic turns. Narration highlights remain visible. Background changes do not repaginate or move your reading position. New backups require the updated app; older backups remain supported.
+## Additions in 1.18.1
+
+Balanced decorations such as ===第一章 标题=== can be recognized as chapter headings. DOCX chapters with missing heading styles can be completed from existing styled headings, a continuous number sequence and body evidence; review the preview. Unreliable TXT title prefixes such as divider lines fall back to the filename, preserving the body instead of naming the book after a divider.

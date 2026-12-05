@@ -100,7 +100,7 @@
     <string name="sheets_toc_default_volume">正文卷</string>
     <string name="sheets_toc_expand_all">展开</string>
     <string name="sheets_toc_collapse_all">折叠</string>
-    <string name="sheets_toc_current_read_percent">读到 %1$d%%</string>
+    <string name="sheets_toc_current_read_percent">已读%1$d%%</string>
     <string name="sheets_toc_jump_top">跳到顶部</string>
     <string name="sheets_toc_jump_bottom">跳到底部</string>
 </resources>

@@ -208,6 +208,14 @@ object ChapterSplitter {
         }
         repeat(2) {
             val before = text
+            if (text.startsWith("==")) {
+                val count = text.takeWhile { it == '=' }.length
+                if (count in 2..12 && text.length > count * 2 && text.takeLast(count).all { it == '=' } &&
+                    text.getOrNull(text.length - count - 1) != '=') {
+                    val inner = text.substring(count, text.length - count).trim()
+                    if (strong.any { it.matches(inner) }) text = inner
+                }
+            }
             headingWrappers.firstOrNull { (open, close) -> text.startsWith(open) && text.endsWith(close) }?.let { (open, close) ->
                 val inner = HeadingNumbers.canonical(text.substring(open.length, text.length - close.length).trim())
                 if (strong.any { it.matches(inner) }) text = inner
@@ -935,7 +943,7 @@ object ChapterSplitter {
         if (text.startsWith("章节目录") && text.getOrNull(4)?.isWhitespace() == true) return true
         // These dialogue quotes survive NFKC and are not supported heading wrappers.
         if (first in "\"'“”‘’") return false
-        if (first in headingInitials || first.isDigit()) return true
+        if (first == '=' || first in headingInitials || first.isDigit()) return true
         // Compatibility numbers/letters and non-CJK scripts still reach NFKC (e.g. ①, Ⅳ, full-width Chapter).
         if (first.code > 127 && first !in '\u4E00'..'\u9FFF') return true
         if (text.indexOf('第') in 1..16) return true
@@ -1825,7 +1833,7 @@ object ChapterSplitter {
                 val t = line.trim()
                 return t.length > 24 || SENTENCE_PUNCT.any { it in t }
             }
-            val rest = line.substring(m.range.last + 1)
+            val rest = line.substring(m.range.last + 1).trimStart()
             return REFERENCE_PHRASES.any { rest.startsWith(it) } ||
                 (next in REFERENCE_CONNECTORS && SENTENCE_PUNCT.any { it in rest })
         }

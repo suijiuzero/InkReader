@@ -43,6 +43,9 @@ object TxtParser {
         val adWords = listOf("下载", "整理", "www.", "http", ".com", ".net", "txt", "电子书", "校对", "转载", "手打")
         val head = lines.take(6).map { it.trim() }.filter { it.isNotEmpty() }.toList()
         for (line in head) {
+            // A divider is not book metadata. Prefer the caller's filename fallback
+            // rather than guessing from a following short fragment or subtitle.
+            if (line.none { it.isLetterOrDigit() }) return null
             if (ChapterSplitter.chapterOrderFromTitle(line) != null || ChapterSplitter.isBookendTitle(line)) break
             if (line.length in 2..28 &&
                 PUNCT_END.indexOf(line.last()) < 0 &&

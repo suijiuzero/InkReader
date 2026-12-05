@@ -1733,9 +1733,14 @@ class BookRepository(context: Context) {
         }
 
     suspend fun updateProgress(bookId: Long, chapterIndex: Int, offset: Int, progress: Float,
-                               token: Long = newProgressToken(bookId)) = withContext(Dispatchers.IO) {
+                               token: Long = newProgressToken(bookId),
+                               chapterReads: Map<Long, com.inkreader.data.model.ChapterRead> = emptyMap()) = withContext(Dispatchers.IO) {
         writes.write(bookId) {
-            if (progressClock.isLatest(bookId, token)) db.updateProgress(bookId, chapterIndex, offset, progress)
+            db.inTransaction {
+                // History is monotonic even if a newer navigation token supersedes this position.
+                db.recordChapterReads(bookId, chapterReads)
+                if (progressClock.isLatest(bookId, token)) db.updateProgress(bookId, chapterIndex, offset, progress)
+            }
         }
     }
 

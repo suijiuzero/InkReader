@@ -90,6 +90,7 @@ import com.inkreader.ui.component.CardShape
 import com.inkreader.ui.component.ChapterReadState
 import com.inkreader.ui.component.CoverCache
 import com.inkreader.ui.component.chapterReadStateOf
+import com.inkreader.ui.component.chapterReadPercent
 import com.inkreader.ui.component.chapterTitleColor
 import com.inkreader.ui.component.CoverCropDialog
 import com.inkreader.ui.component.CoverDesignDialog
@@ -837,16 +838,8 @@ fun BookDetailScreen(
                                     isFirst = i == 0,
                                     isLast = i == chapters.lastIndex,
                                     isCurrent = i == b.lastChapterIndex,
-                                    state = chapterReadStateOf(i, b.lastChapterIndex),
-                                    // 百分比数据源：落盘的 lastCharOffset（阅读器保存进度时
-                                    // 写入的当前章内字数偏移）÷ 本章字数，与目录活会话
-                                    // chapterProgress() 同口径，不是估算
-                                    currentPercent = if (i == b.lastChapterIndex && c.charCount > 0) {
-                                        (b.lastCharOffset.toFloat() / c.charCount * 100)
-                                            .toInt().coerceIn(0, 100)
-                                    } else {
-                                        null
-                                    },
+                                    state = chapterReadStateOf(i, b.lastChapterIndex, c.readProgress),
+                                    currentPercent = chapterReadPercent(c.readProgress),
                                     busy = busy,
                                     onOpen = { onRead(i, 0) },
                                     onMove = { delta ->
@@ -944,15 +937,8 @@ fun BookDetailScreen(
                                     isFirst = dragIndex == 0,
                                     isLast = dragIndex == chapters.lastIndex,
                                     isCurrent = dragIndex == b.lastChapterIndex,
-                                    state = chapterReadStateOf(dragIndex, b.lastChapterIndex),
-                                    currentPercent = if (dragIndex == b.lastChapterIndex &&
-                                        chapters[dragIndex].charCount > 0
-                                    ) {
-                                        (b.lastCharOffset.toFloat() / chapters[dragIndex].charCount * 100)
-                                            .toInt().coerceIn(0, 100)
-                                    } else {
-                                        null
-                                    },
+                                    state = chapterReadStateOf(dragIndex, b.lastChapterIndex, chapters[dragIndex].readProgress),
+                                    currentPercent = chapterReadPercent(chapters[dragIndex].readProgress),
                                     busy = busy,
                                     onOpen = {},
                                     onMove = {},
@@ -1838,7 +1824,7 @@ private fun ChapterCard(
             )
         }
         // 正在读的章节在右侧显示本章已读百分比（与目录同一条文案），排在更多按钮左侧
-        if (state == ChapterReadState.CURRENT && currentPercent != null) {
+        if (state != ChapterReadState.READ && currentPercent != null) {
             Spacer(Modifier.width(8.dp))
             Text(
                 text = stringResource(R.string.sheets_toc_current_read_percent, currentPercent),

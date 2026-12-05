@@ -214,6 +214,9 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                     var chars = 0L; val sizes = ArrayList<Int>()
                     for (j in 0 until chapters.length()) {
                         checkpoint(); val chapter = JSONObject(chapters.getJSONObject(j).toString())
+                        if (chapter.has("read_progress")) require(chapter.getDouble("read_progress").let { it.isFinite() && it in 0.0..1.0 }) {
+                            "Invalid chapter read progress"
+                        }
                         val name = files.newFileName(); stagedChapters += name
                         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
                         val count = java.io.InputStreamReader(source(chapter.getString("archive_text")).inputStream(), decoder).use { files.write(name, it) }

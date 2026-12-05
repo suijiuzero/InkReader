@@ -7,13 +7,13 @@ An Android reader for local books and annotations, with optional Wi-Fi transfer 
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-brightgreen.svg)](https://developer.android.com/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0-purple.svg)](https://kotlinlang.org/)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
-[![Version](https://img.shields.io/badge/version-1.18.0-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.18.1-orange.svg)](CHANGELOG.md)
 
 [简体中文](#简体中文) ｜ [English](#english)
 
 ## 简体中文
 
-当前版本 **1.18.0（versionCode 72）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
+当前版本 **1.18.1（versionCode 73）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
 
 ### 主要功能
 
@@ -23,6 +23,7 @@ An Android reader for local books and annotations, with optional Wi-Fi transfer 
 - **复杂章节**：零号章节、合章范围、部分连续长标题及小数幕号；修复重复标题、目录条目和结束标记造成的伪空章。番外、序章、后记等通过相邻章节关系保留原文位置；已有分卷分别排序，手动确认优先。
 - **大书与恢复**：TXT 预览、导入、合并、追加及大书重分章共用磁盘索引。导入可收起到书架、暂停与恢复；重分章、合并与拆章可撤销最近一次操作。
 - **阅读与定位**：连续跨章、翻页／滚动、四种翻页动画、音量键、自动翻页、目录、全文搜索与批注。整书进度条预览目标章及章内页码，松手定位；上一章／下一章仍跳到章首。
+- **逐章已读记录**：跳过的章节保持未读；未读完显示「已读15%」，读完变灰且隐藏百分比，回看保留完成状态。旧版只迁移最后已知章内位置；重新分章生成的新章节重新记录，撤销及完整备份保留对应记录。
 - **主题与插图**：五套主题，纯色、八种离线纹理及自定义背景；可调浓度、模糊和裁剪，支持单书／全局设置，不影响分页。图片可放大、缩放、保存、跨章浏览，返回正文时定位到当前图片。
 - **听书与导出**：手机系统 TTS、配对 Windows 电脑的本地晓晓／七海，以及可选晓晓云端。整本／单章导出 TXT、EPUB、DOCX、PDF，后三者保留插图；完整书库备份另用 `.inkbackup`。
 
@@ -75,7 +76,9 @@ adb -s DEVICE_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## English
 
-Current version: **1.18.0 (versionCode 72)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
+Chapter reading history is independent of the current book position: skipped chapters remain unread, partial chapters show a percentage, and completed chapters stay grey without a percentage when revisited. Older versions can migrate only the last known chapter position. Newly generated chapters after resplitting start new records; undo and full backups preserve the corresponding records.
+
+Current version: **1.18.1 (versionCode 73)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
 
 ### Features and workflow
 

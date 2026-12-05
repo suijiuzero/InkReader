@@ -1664,6 +1664,12 @@ private fun ScrollingBody(
     val layouts = remember(layoutKey) { mutableStateMapOf<Pair<Int, Int>, TextLayoutResult>() }
     val textTops = remember(layoutKey) { mutableStateMapOf<Pair<Int, Int>, Float>() }
     val flow = session.flowBlocks
+    // Neighbor caches can prepend blocks before LazyColumn finishes its next layout.
+    // An old item index must never be interpreted against the new flow array.
+    fun visibleFlowItem(visible: androidx.compose.foundation.lazy.LazyListItemInfo): FlowBlock? =
+        session.flowBlocks.getOrNull(visible.index)?.takeIf { item ->
+            visible.key == ((item.chapterIndex.toLong() shl 32) or item.block.start.toLong())
+        }
     val manuallyDragging by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(manuallyDragging) {
         // A user drag takes priority over a restore waiting for text measurement.
@@ -1684,14 +1690,15 @@ private fun ScrollingBody(
     LaunchedEffect(listState, session.chapterIndex, layoutKey) {
         snapshotFlow {
             val idx = listState.firstVisibleItemIndex
-            val item = session.flowBlocks.getOrNull(idx)
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val item = visible.firstOrNull()?.takeIf { it.index == idx }?.let(::visibleFlowItem)
             val key = item?.let { it.chapterIndex to it.block.start }
             Triple(idx, listState.firstVisibleItemScrollOffset, layouts[key]) to
-                Pair(textTops[key] ?: 0f, session.jumpRequest)
+                Triple(textTops[key] ?: 0f, session.jumpRequest, item)
         }.distinctUntilChanged().collect { (position, state) ->
             val (idx, scroll, layout) = position
-            val (top, jump) = state
-            val item = session.flowBlocks.getOrNull(idx) ?: return@collect
+            val (top, jump, item) = state
+            if (item == null) return@collect
             if (item.chapterIndex == session.chapterIndex && jump == null) {
                 val y = (scroll - top).coerceAtLeast(0f)
                 val inBlock = layout?.let { it.getLineStart(it.getLineForVerticalPosition(y)) } ?: 0
@@ -1701,17 +1708,53 @@ private fun ScrollingBody(
         }
     }
 
+    // 记录可见正文的末端；恢复锚点仍使用上面的首行，二者不能混为一谈。
+    LaunchedEffect(listState, session.chapterIndex, layoutKey) {
+        snapshotFlow {
+            if (session.jumpRequest != null || session.changingChapter) return@snapshotFlow null
+            val info = listState.layoutInfo
+            if (info.visibleItemsInfo.firstOrNull()?.index != listState.firstVisibleItemIndex) return@snapshotFlow null
+            info.visibleItemsInfo.mapNotNull { visible ->
+                val item = visibleFlowItem(visible) ?: return@mapNotNull null
+                if (item.chapterIndex != session.chapterIndex) return@mapNotNull null
+                if (item.block.kind == RichKind.IMAGE) {
+                    return@mapNotNull if (visible.offset + visible.size <= info.viewportEndOffset)
+                        item.block.start + item.block.text.length else null
+                }
+                val key = item.chapterIndex to item.block.start
+                val layout = layouts[key] ?: return@mapNotNull null
+                val bottom = (info.viewportEndOffset - visible.offset - (textTops[key] ?: 0f))
+                if (bottom <= 0f) return@mapNotNull null
+                val end = if (bottom >= layout.size.height) item.block.text.length
+                    else layout.getLineEnd(layout.getLineForVerticalPosition(bottom), visibleEnd = true)
+                item.block.start + end
+            }.maxOrNull()
+        }.distinctUntilChanged().collect { end -> end?.let { session.recordScrollRead(it) } }
+    }
+
     // 滚到底自动接下一章；往回滚过头则回到上一章末
-    LaunchedEffect(listState, session.chapterIndex, flow.size) {
+    LaunchedEffect(listState, session.chapterIndex) {
+        var scrolled = false
         snapshotFlow {
             val info = listState.layoutInfo
+            val anchor = listState.firstVisibleItemIndex
             Triple(
-                info.visibleItemsInfo.firstOrNull()?.index ?: -1,
-                info.visibleItemsInfo.lastOrNull()?.index ?: -1,
-                listState.isScrollInProgress
+                info.visibleItemsInfo.firstOrNull()?.takeIf { it.index == anchor && visibleFlowItem(it) != null },
+                info.visibleItemsInfo.lastOrNull()?.takeIf { visibleFlowItem(it) != null },
+                listState.isScrollInProgress to (session.jumpRequest != null || session.changingChapter)
             )
-        }.distinctUntilChanged().collect { (first, last, scrolling) ->
-            if (scrolling || first < 0 || last < 0 || session.jumpRequest != null || session.changingChapter) return@collect
+        }.distinctUntilChanged().collect { (firstItem, lastItem, motion) ->
+            val (scrolling, jumping) = motion
+            if (jumping) { scrolled = false; return@collect }
+            if (scrolling) { scrolled = true; return@collect }
+            if (!scrolled || firstItem == null || lastItem == null ||
+                firstItem.index != listState.firstVisibleItemIndex || visibleFlowItem(firstItem) == null ||
+                visibleFlowItem(lastItem) == null) return@collect
+            // Cache fills and explicit restores can change layout while idle. Only
+            // a completed scroll may promote a visible neighbor to current chapter.
+            scrolled = false
+            val first = firstItem.index
+            val last = lastItem.index
             val arr = session.flowBlocks
             if (first >= session.flowCurrentEnd && first < arr.size) {
                 val item = arr[first]

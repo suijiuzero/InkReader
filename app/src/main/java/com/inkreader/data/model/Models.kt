@@ -161,8 +161,13 @@ data class Chapter(
     val charCount: Int = 0,
     val sourceName: String = "",
     /** 所属分卷名（如「第一卷 风起」）；为空表示未分卷或默认卷 */
-    val volume: String = ""
+    val volume: String = "",
+    /** 本章实际到达过的最远阅读进度；与书籍当前位置独立，1 表示读完。 */
+    val readProgress: Float = 0f
 )
+
+/** A reading observation belongs to one immutable chapter content file. */
+data class ChapterRead(val fileName: String, val progress: Float)
 
 data class Mark(
     val id: Long = 0,
