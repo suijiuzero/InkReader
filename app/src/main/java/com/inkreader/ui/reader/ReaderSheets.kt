@@ -679,8 +679,8 @@ private fun TocChapterRow(
             fontWeight = if (current) FontWeight.Medium else FontWeight.Normal,
             fontSize = 13.5.sp,
             lineHeight = 19.sp,
-            // 标题色与章节管理共用 chapterTitleColor：已读完变灰、正在读高亮、未读原样
-            color = p.chapterTitleColor(state),
+            // 有阅读进度就变灰；未完成的百分比和当前位置标记独立显示。
+            color = p.chapterTitleColor(state, partiallyRead = currentPercent != null),
             modifier = Modifier.weight(1f)
         )
         if (state != ChapterReadState.READ && currentPercent != null) {

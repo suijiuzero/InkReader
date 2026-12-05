@@ -1803,8 +1803,8 @@ private fun ChapterCard(
                 fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
                 fontSize = 14.5.sp,
                 lineHeight = 20.sp,
-                // 阅读状态样式：标题色与阅读器目录共用 chapterTitleColor（已读变灰、在读高亮、未读原样）
-                color = p.chapterTitleColor(state),
+                // 与目录共用标题颜色：部分已读和读完均变灰，位置标记独立显示。
+                color = p.chapterTitleColor(state, partiallyRead = currentPercent != null),
                 softWrap = true
             )
             Spacer(Modifier.height(2.dp))

@@ -1,8 +1,8 @@
 # Ink Reader — User Guide
 
-For version 1.18.1. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
+For version 1.18.2. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
 
-Contents and chapter management remember each chapter's furthest reading position independently. Skipped chapters remain unread. Partly read chapters show their percentage; completed chapters turn grey with no percentage and stay completed when revisited. Older versions can migrate only the last known chapter position. Editing chapter content or splitting it again starts new records for changed chapters; undo and full backups preserve the corresponding records.
+Contents and chapter management remember each chapter's furthest reading position independently. Skipped chapters remain unread. Read chapters turn grey; partly read chapters also show their percentage. Completed chapters have no percentage and stay completed when revisited. The current chapter position marker remains visible. Older versions can migrate only the last known chapter position. Editing chapter content or splitting it again starts new records for changed chapters; undo and full backups preserve the corresponding records.
 
 Returning from a book or a child page restores the previous scroll position, including Settings after opening this guide. Grid and list views remember separate positions. Returning to search keeps the query and result position; closing search and opening it again starts fresh.
 
