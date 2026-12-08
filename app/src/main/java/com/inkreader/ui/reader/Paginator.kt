@@ -68,7 +68,11 @@ data class Placed(val blockIndex: Int, val start: Int, val end: Int, val continu
 data class Page(
     val items: List<Placed>,
     val startOffset: Int,
-    val endOffset: Int
+    val endOffset: Int,
+    /** 本页已用高度（px，含段间距与章首标题留白）；用于判断「末页还有多少余地」。 */
+    val usedPx: Float = 0f,
+    /** 渲染层插入的「已读完」结束页：没有正文 item，只画居中标记。 */
+    val endMarker: Boolean = false
 )
 
 /**
@@ -304,7 +308,8 @@ class Paginator(private val measurer: TextMeasurer) {
                 pages += Page(
                     items = items.toList(),
                     startOffset = items.first().start,
-                    endOffset = items.last().end
+                    endOffset = items.last().end,
+                    usedPx = used
                 )
                 items.clear()
             }

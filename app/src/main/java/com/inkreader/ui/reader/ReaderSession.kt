@@ -176,6 +176,29 @@ class ReaderSession(
     var pageIndex by mutableStateOf(0)
         private set
 
+    /** 页面可用高度（px）。末页判断「已读完」标记是排在正文下方还是单独成页时要用。 */
+    var pageHeightPx by mutableIntStateOf(0)
+        private set
+
+    /** 「—— 已读完 ——」在末页下方需要的空间（px）。 */
+    private fun endMarkerReservePx(d: Density): Float =
+        with(d) { (prefs.fontSize.coerceAtLeast(12f) * 1.6f * 3f).dp.toPx() }
+
+    /** 末页剩余空间是否放得下结束标记；放不下就单独加一页。 */
+    fun endMarkerFitsInline(page: Page): Boolean =
+        pageHeightPx > 0 && pageHeightPx - page.usedPx >= endMarkerReservePx(pendingDensity ?: Density(1f))
+
+    /** 只有真的全书最后一章才加结束标记；章节新增/合并后会被重新判断。 */
+    fun isBookLastChapter(index: Int): Boolean = chapters.isNotEmpty() && index == chapters.lastIndex
+
+    private fun withEndMarker(list: List<Page>, textLength: Int, heightPx: Int, d: Density): List<Page> {
+        if (list.isEmpty() || chapters.isEmpty() || chapterIndex != chapters.lastIndex) return list
+        if (heightPx <= 0) return list
+        val last = list.last()
+        if (heightPx - last.usedPx >= endMarkerReservePx(d)) return list
+        return list + Page(items = emptyList(), startOffset = textLength, endOffset = textLength, usedPx = 0f, endMarker = true)
+    }
+
     // ==================== 跨章连续阅读 ====================
 
     /** 已解析好的邻章缓存 */
@@ -472,9 +495,10 @@ class ReaderSession(
                 pendingOffset = offset.coerceAtLeast(0)
 
                 if (cached != null && loadLayout == layoutGeneration && cached.pagesComplete && cached.pages.isNotEmpty()) {
-                    pages = cached.pages
-                    pageIndex = Paginator.pageForOffset(cached.pages, offset.coerceIn(0, text.length))
-                        .coerceIn(0, cached.pages.lastIndex)
+                    pages = withEndMarker(cached.pages, text.length, pendingHeight, pendingDensity ?: Density(1f))
+                    pageHeightPx = pendingHeight
+                    pageIndex = Paginator.pageForOffset(pages, offset.coerceIn(0, text.length))
+                        .coerceIn(0, pages.lastIndex)
                     pendingPageSeek?.let { target ->
                         pageIndex = target.resolvePage(pages.size)
                         scrollOffset = pages[pageIndex].startOffset
@@ -540,15 +564,16 @@ class ReaderSession(
             }
             if (!isActive || serial != paginationSerial || chapter != chapterGeneration ||
                 layout != layoutGeneration || inputBlocks !== blocks) return@launch
-            pages = result
+            pages = withEndMarker(result, chapterText.length, h, d)
+            pageHeightPx = h
             // A completed measurement must not rewind a scroll that the user has
             // already started after the initial restore was consumed/cancelled.
             val target = pendingPageSeek?.takeIf { it.chapterIndex == chapterIndex }
-            val restoredOffset = if (target != null) result.getOrNull(target.resolvePage(result.size))?.startOffset ?: 0
+            val restoredOffset = if (target != null) pages.getOrNull(target.resolvePage(pages.size))?.startOffset ?: 0
                 else if (prefs.pageMode == PageMode.SCROLL && jumpRequest == null) scrollOffset
                 else pendingOffset ?: keepOffset
-            pageIndex = Paginator.pageForOffset(result, restoredOffset)
-                .coerceIn(0, (result.size - 1).coerceAtLeast(0))
+            pageIndex = Paginator.pageForOffset(pages, restoredOffset)
+                .coerceIn(0, (pages.size - 1).coerceAtLeast(0))
             pendingOffset = null
             if (target != null) pendingPageSeek = null
             if (prefs.pageMode == PageMode.SCROLL) {
@@ -1044,11 +1069,14 @@ class ReaderSession(
         if (book == null || chapters.isEmpty() || pendingPageSeek != null) return
         // Pending offsets refer to a page that has not been laid out yet.
         if (prefs.pageMode == PageMode.PAGE && pendingOffset == null) {
+            // 真正翻到全书最后一页（含独立结束页）才算读完；新增章节后页码变化会重新判断。
+            val atBookEnd = isBookLastChapter(chapterIndex) && pageIndex >= pages.lastIndex && pages.isNotEmpty()
             val end = pages.getOrNull(pageIndex)?.endOffset ?: 0
-            recordChapterRead(end.toFloat() / visibleTextEnd().coerceAtLeast(1))
+            recordChapterRead(if (atBookEnd) 1f else end.toFloat() / visibleTextEnd().coerceAtLeast(1))
         }
         else if (prefs.pageMode == PageMode.SCROLL) {
-            recordChapterRead(currentOffset().toFloat() / chapterText.length.coerceAtLeast(1))
+            val atBookEnd = isBookLastChapter(chapterIndex) && currentOffset() >= chapterText.length - 1
+            recordChapterRead(if (atBookEnd) 1f else currentOffset().toFloat() / chapterText.length.coerceAtLeast(1))
         }
         val position = ProgressPosition(chapterIndex, currentOffset(), bookProgress())
         val token = repo.newProgressToken(bookId)

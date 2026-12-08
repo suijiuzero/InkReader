@@ -1592,6 +1592,11 @@ private fun PageContent(
                 .pointerInput(Unit) { detectTapGestures(onTap = { pos -> onTap(pos.x) }) }
         )
         Column(Modifier.fillMaxSize()) {
+            // 独立结束页：没有正文，只把「已读完」居中放好。
+            if (page.endMarker) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { EndMark() }
+                return@Column
+            }
             // 章首页：顶部画大标题（分页时已经给它留好了高度）
             if (page.startOffset == 0) {
                 ChapterHeading(
@@ -1634,7 +1639,26 @@ private fun PageContent(
                     if (gapPx > 0f) Spacer(Modifier.height(with(density) { gapPx.toDp() }))
                 }
             }
+            // 末页还有余地：正文下方留一点间距，水平居中放结束标记（不额外占一页）。
+            if (entry.isCurrentChapter && session.isBookLastChapter(entry.chapterIndex) &&
+                entry.localPageIndex == session.pages.lastIndex) {
+                Spacer(Modifier.height(28.dp))
+                EndMark()
+            }
         }
+    }
+}
+
+/** 全书读完标记：只属于渲染层，不写入正文，不参与字数、搜索、批注与导出。 */
+@Composable
+private fun EndMark(modifier: Modifier = Modifier) {
+    val p = LocalInkPalette.current
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("—— 已读完 ——", style = InkType.Caption, color = p.textFaint)
     }
 }
 
@@ -1861,6 +1885,12 @@ private fun ScrollingBody(
                     onLayout = { layouts[item.chapterIndex to item.block.start] = it },
                     onTextTop = { textTops[item.chapterIndex to item.block.start] = it }
                 )
+            }
+        }
+        // 滚动模式：到全书正文末尾直接跟一个结束标记。
+        if (flow.lastOrNull()?.chapterIndex == session.chapters.lastIndex) {
+            item(key = "book-end-marker") {
+                EndMark(Modifier.fillMaxWidth().padding(top = 48.dp, bottom = 32.dp))
             }
         }
     }
