@@ -1178,7 +1178,10 @@ private fun entryPageNo(session: ReaderSession, entry: PagerEntry): Int {
     if (entry.isCurrentChapter) return session.bookPageNo
     val pre = session.pagesBefore ?: return -1
     val base = pre.getOrNull(entry.chapterIndex) ?: return -1
-    return base + entry.localPageIndex + 1
+    // 邻章若是全书最后一章，它的独立结束页同样不增加页码。
+    val no = base + entry.localPageIndex + 1
+    val total = session.bookTotalPages
+    return if (total > 0) no.coerceAtMost(total) else no
 }
 
 /**

@@ -307,7 +307,10 @@ class ReaderSession(
             if (chapterIndex !in pre.indices - 1) return -1
             val base = pre.getOrElse(chapterIndex) { return -1 }
             val localPage = if (prefs.pageMode == PageMode.SCROLL) Paginator.pageForOffset(pages, scrollOffset) else pageIndex
-            return base + localPage + 1
+            val no = base + localPage + 1
+            // 独立结束页是渲染层虚拟页：不增加总页数，页码停在「最后一页/总页数」，避免出现 179/178。
+            val total = bookTotalPages
+            return if (total > 0) no.coerceAtMost(total) else no
         }
 
     /**
