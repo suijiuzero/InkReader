@@ -145,7 +145,8 @@ class AuditInstrumentation : Instrumentation() {
                 results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("pdfPipeline") == "true") {
-                val report = runBlocking { PdfPipelineChecks.run(isolated, auditArguments?.getString("verifyPdfImages") != "false") }
+                val jpx = context.assets.open("pdf-image-jpx.jp2").use { it.readBytes() }
+                val report = runBlocking { PdfPipelineChecks.run(isolated, auditArguments?.getString("verifyPdfImages") != "false", jpx) }
                 results.putString("stream", report.toString(2)); finishAudit(-1, results); return
             }
             if (auditArguments?.getString("resplitParity") == "true") {

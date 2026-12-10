@@ -13,7 +13,7 @@ import java.io.File
 
 /** Offline generated PDF; reports no user document text. */
 object PdfPipelineChecks {
-    suspend fun run(context: Context, verifyImages: Boolean = true): JSONObject {
+    suspend fun run(context: Context, verifyImages: Boolean = true, jpxBytes: ByteArray? = null): JSONObject {
         DocumentParsers.init(context)
         val file = File(context.cacheDir, "pipeline.pdf")
         PDDocument().use { document ->
@@ -68,7 +68,118 @@ object PdfPipelineChecks {
             val source = parsed.parts.joinToString("\n\n") { it.content }
             val inlineCorrect = parsed.images.size == 1 && source.contains("INLINE_PICTURE_SENTINEL") && source.contains("[[ink-image:")
             if (verifyImages) check(inlineCorrect)
+            // Mixed text/vector/scan documents must retain complete visual pages in place.
+            val mixed = File(context.cacheDir, "mixed-visual-pages.pdf")
+            PDDocument().use { document ->
+                repeat(4) { index ->
+                    val page = PDPage(com.tom_roush.pdfbox.pdmodel.common.PDRectangle(200f, 300f))
+                    if (index == 1) page.rotation = 90
+                    document.addPage(page)
+                    PDPageContentStream(document, page).use { stream ->
+                        if (index == 0 || index == 3) {
+                            stream.beginText(); stream.setFont(PDType1Font.HELVETICA, 12f)
+                            stream.newLineAtOffset(10f, 250f)
+                            stream.showText(if (index == 0) "BEFORE_VISUAL_PAGES" else "AFTER_VISUAL_PAGES")
+                            stream.endText()
+                        } else {
+                            stream.setNonStrokingColor(255, 0, 0); stream.addRect(0f, 150f, 100f, 150f); stream.fill()
+                            stream.setNonStrokingColor(0, 0, 255); stream.addRect(100f, 0f, 100f, 150f); stream.fill()
+                            if (index == 2) {
+                                val bitmap = android.graphics.Bitmap.createBitmap(40, 20, android.graphics.Bitmap.Config.ARGB_8888)
+                                bitmap.eraseColor(android.graphics.Color.GREEN)
+                                try {
+                                    val image = com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory.createFromImage(document, bitmap)
+                                    stream.drawImage(image, 30f, 170f, 140f, 60f)
+                                } finally { bitmap.recycle() }
+                            }
+                        }
+                    }
+                }
+                document.save(mixed)
+            }
+            val visual = PdfParser().parse(mixed.readBytes(), mixed.name)
+            check(visual.images.size == 2)
+            val visualSource = checkNotNull(visual.sourceParts).joinToString("\n\n")
+            val tokens = Regex("\\[\\[ink-image:([a-f0-9]{64}):[0-9]+:[0-9]+]]").findAll(visualSource).toList()
+            check(tokens.size == 2 && visualSource.indexOf("BEFORE_VISUAL_PAGES") < tokens.first().range.first &&
+                visualSource.indexOf("AFTER_VISUAL_PAGES") > tokens.last().range.last)
+            val output = File(context.getExternalFilesDir(null), "pdf-image-audit-20261210").apply { mkdirs() }
+            mixed.copyTo(File(output, mixed.name), overwrite = true)
+            tokens.forEachIndexed { index, token ->
+                val image = visual.images.getValue(token.groupValues[1])
+                val imageBytes = image.readBytes()
+                File(output, "page-${index + 2}.jpg").writeBytes(imageBytes)
+                val bitmap = android.graphics.BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+                try {
+                    check(if (index == 0) bitmap.width > bitmap.height else bitmap.height > bitmap.width)
+                    fun closeColor(x: Float, y: Float, red: Boolean) {
+                        val pixel = bitmap.getPixel((bitmap.width * x).toInt(), (bitmap.height * y).toInt())
+                        check(if (red) android.graphics.Color.red(pixel) > 200 && android.graphics.Color.blue(pixel) < 50
+                            else android.graphics.Color.blue(pixel) > 200 && android.graphics.Color.red(pixel) < 50)
+                    }
+                    if (index == 0) { closeColor(.25f, .75f, false); closeColor(.75f, .25f, true) }
+                    else { closeColor(.1f, .1f, true); closeColor(.9f, .9f, false) }
+                } finally { bitmap.recycle() }
+            }
+            val vectorOnly = File(context.cacheDir, "vector-only.pdf")
+            PDDocument().use { document ->
+                document.addPage(PDPage())
+                val page = PDPage(); document.addPage(page)
+                PDPageContentStream(document, page).use { stream ->
+                    stream.setNonStrokingColor(0, 0, 255); stream.addRect(30f, 40f, 200f, 300f); stream.fill()
+                }
+                document.save(vectorOnly)
+            }
+            val vectors = PdfParser().parse(vectorOnly.readBytes(), vectorOnly.name)
+            check(vectors.parts.size == 1 && vectors.parts.single().title == "第2页" && vectors.images.size == 1)
+            if (jpxBytes != null) {
+                val jpxFile = File(context.cacheDir, "jpx-image.pdf")
+                PDDocument().use { document ->
+                    val page = PDPage(com.tom_roush.pdfbox.pdmodel.common.PDRectangle(200f, 300f)); document.addPage(page)
+                    val image = jpxBytes.inputStream().use { input ->
+                        com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject(document, input,
+                            com.tom_roush.pdfbox.cos.COSName.JPX_DECODE, 32, 32, 8,
+                            com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB.INSTANCE)
+                    }
+                    PDPageContentStream(document, page).use { stream ->
+                        stream.beginText(); stream.setFont(PDType1Font.HELVETICA, 12f); stream.newLineAtOffset(10f, 250f)
+                        stream.showText("JPX_IMAGE_TEXT"); stream.endText()
+                        stream.drawImage(image, 20f, 30f, 160f, 100f)
+                    }
+                    document.save(jpxFile)
+                }
+                val jpx = PdfParser().parse(jpxFile.readBytes(), jpxFile.name)
+                check(jpx.images.isNotEmpty() && jpx.parts.none { "〔图片〕" in it.content })
+                val actual = jpx.images.values.single().readBytes()
+                val decoded = android.graphics.BitmapFactory.decodeByteArray(actual, 0, actual.size)
+                try {
+                    val y = if (decoded.width == 32) .5f else .75f
+                    val red = decoded.getPixel((decoded.width * .25f).toInt(), (decoded.height * y).toInt())
+                    val blue = decoded.getPixel((decoded.width * .75f).toInt(), (decoded.height * y).toInt())
+                    check(android.graphics.Color.red(red) > 200 && android.graphics.Color.blue(red) < 50)
+                    check(android.graphics.Color.blue(blue) > 200 && android.graphics.Color.red(blue) < 50)
+                } finally { decoded.recycle() }
+                File(output, "jpx-page.png").writeBytes(actual)
+                jpxFile.copyTo(File(output, jpxFile.name), overwrite = true)
+                val imported = repo.importResumable(listOf(Uri.fromFile(jpxFile)), ImportMode.SEPARATE,
+                    null, options, ImportOrder.SELECTION) { _, _ -> }
+                check(imported.failed.isEmpty())
+                val id = imported.bookIds.single()
+                suspend fun assertStoredPicture() {
+                    val refs = repo.chapters(id).flatMap { chapter ->
+                        val text = repo.chapterText(chapter)
+                        check("〔图片〕" !in text)
+                        DocumentImages.references(repo.chapterRich(chapter, text.length))
+                    }
+                    check(refs.isNotEmpty() && refs.all { repo.files.imageFile(it).isFile })
+                }
+                assertStoredPicture()
+                repo.resplitBook(id, options); assertStoredPicture()
+                repo.deleteBook(id)
+            }
             return JSONObject().put("passed", true).put("pagesAndChapters", 240).put("linesVerified", 6720)
+                .put("jpxImageStoredAndResplit", jpxBytes != null)
+                .put("mixedVisualPages", true).put("rotatedVectorAndImagePages", true).put("vectorOnlyPhysicalPageIndex", true)
                 .put("blankPageAndInlineImage", inlineCorrect).put("times", times)
         } finally { repo.db.close() }
     }

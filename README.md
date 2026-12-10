@@ -7,18 +7,18 @@ An Android reader for local books and annotations, with optional Wi-Fi transfer 
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-brightgreen.svg)](https://developer.android.com/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0-purple.svg)](https://kotlinlang.org/)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
-[![Version](https://img.shields.io/badge/version-1.18.2-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.19.0-orange.svg)](CHANGELOG.md)
 
 [简体中文](#简体中文) ｜ [English](#english)
 
 ## 简体中文
 
-当前版本 **1.18.2（versionCode 74）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
+当前版本 **1.19.0（versionCode 75）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
 
 ### 主要功能
 
 - **书架与封面**：继续阅读、网格／列表、书名／作者搜索、阅读状态筛选与分组。「我的书架」旁可按最近阅读、最近导入、书名或进度排序；「＋」展开新建、导入与 Wi-Fi 传书。分组封面按书籍数量排布，默认书籍封面提供十二种离线构图、四组配色。
-- **六种格式**：TXT、DOCX、Markdown、PDF、HTML、EPUB；支持常见编码、文档标题和嵌入图片。扫描 PDF 可按页看图，不做 OCR，不完整复刻原页面版式。
+- **六种格式**：TXT、DOCX、Markdown、PDF、HTML、EPUB；支持常见编码、文档标题和嵌入图片。PDF 普通文字页重排，扫描、无文字矢量和图片解码失败的页面保留整页画面，不做 OCR。
 - **导入与分章**：独立成书、合并、追加、智能排序或按选择顺序；结合文件名与正文判断结构。TXT 支持编码预览、识别疑点、全书校对及手动纠错记忆。无编号篇名识别与自有模型辅助默认关闭。
 - **复杂章节**：零号章节、合章范围、部分连续长标题及小数幕号；修复重复标题、目录条目和结束标记造成的伪空章。番外、序章、后记等通过相邻章节关系保留原文位置；已有分卷分别排序，手动确认优先。
 - **大书与恢复**：TXT 预览、导入、合并、追加及大书重分章共用磁盘索引。导入可收起到书架、暂停与恢复；重分章、合并与拆章可撤销最近一次操作。
@@ -78,11 +78,11 @@ adb -s DEVICE_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 Chapter reading history is independent of the current book position: skipped chapters remain unread, read chapters turn grey, partial chapters also show a percentage, and completed chapters stay grey without a percentage when revisited. Older versions can migrate only the last known chapter position. Newly generated chapters after resplitting start new records; undo and full backups preserve the corresponding records.
 
-Current version: **1.18.2 (versionCode 74)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
+Current version: **1.19.0 (versionCode 75)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
 
 ### Features and workflow
 
-- Import TXT, DOCX, Markdown, PDF, HTML or EPUB, including supported embedded illustrations and scanned PDF page images. There is no OCR or full original-layout reproduction.
+- Import TXT, DOCX, Markdown, PDF, HTML or EPUB, including embedded illustrations. Ordinary PDF text pages reflow; scans, textless vector pages and pages with unsupported image decoding retain their full page image. There is no OCR.
 - Continue reading from the shelf, use grid/list and filters, or sort beside My library. The bottom-right **+** opens New book, Import and Wi-Fi transfer. Generated covers offer twelve designs and four palettes; group covers adapt to book count and theme.
 - Import separately, merge or append. Selection order preserves the chosen sequence; smart recognition combines filenames and body structure. TXT offers encoding review, whole-book correction and saved manual boundaries. Unnumbered-title detection and the experimental local model are opt-in.
 - Rules cover zero numbering, ranges, special chapters and evidence-backed fractional acts. Special chapters retain relationships with neighboring chapters; sorting works within existing volumes. Manual choices take priority.

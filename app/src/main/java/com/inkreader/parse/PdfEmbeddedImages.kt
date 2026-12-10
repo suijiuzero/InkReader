@@ -14,13 +14,16 @@ import java.util.IdentityHashMap
 internal object PdfEmbeddedImages {
     data class Item(val text: String, val y: Float)
     fun collect(document: PDDocument, media: EmbeddedImages, decode: Boolean,
-        activePages: Map<com.tom_roush.pdfbox.cos.COSDictionary, Boolean>? = null): List<List<Item>> {
+        activePages: Map<com.tom_roush.pdfbox.cos.COSDictionary, Boolean>? = null,
+        renderedPages: Set<Int> = emptySet()): List<List<Item>> {
         val cached = IdentityHashMap<PDImage, String>()
         var placements = 0
-        return document.pages.map { page ->
+        return document.pages.mapIndexed { index, page ->
+            // Full-page rendering already contains every placement, mask and vector path.
+            if (index in renderedPages) return@mapIndexed emptyList()
             // The text pass observes every image/form/inline-image operator already.
             // A text-only page needs no second graphics interpretation.
-            if (activePages?.get(page.cosObject) == false) return@map emptyList()
+            if (activePages?.get(page.cosObject) == false) return@mapIndexed emptyList()
             val items = ArrayList<Item>()
             val engine = object : PDFGraphicsStreamEngine(page) {
                 private var point = PointF()

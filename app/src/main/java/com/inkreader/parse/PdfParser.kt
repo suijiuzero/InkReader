@@ -21,7 +21,7 @@ import kotlin.math.max
  *     [ChapterAssembler] 分章；推断不出来就退回 [ChapterSplitter] 的「第X章」识别；
  *  4. 页眉页脚（页码、每页重复的书名）按「出现在多数页的首尾行」特征剔除。
  *
- * 提取不到任何文字时抛 [ParseErrorCode.NEEDS_OCR]，提示用户这是扫描件。
+ * 无文字但有绘制内容的页面按原页呈现，支持扫描、拼图和矢量图，不声称 OCR。
  */
 class PdfParser : DocumentParser {
 
@@ -39,6 +39,8 @@ class PdfParser : DocumentParser {
             stripper.sortByPosition = true
             val pages = try {
                 stripper.run(document)
+            } catch (cancelled: java.util.concurrent.CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
                 throw ParseException(ParseErrorCode.CORRUPTED, format, t.message)
             }
@@ -48,18 +50,28 @@ class PdfParser : DocumentParser {
                 styledChars.toFloat() / stripper.glyphChars
             } else 0f
 
-            var media = EmbeddedImages()
-            val pictures = PdfEmbeddedImages.collect(document, media, decode = styledChars > 0, activePages = stripper.imageOperators)
+            val media = EmbeddedImages()
+            val rasterPages = pages.indices.filter { index ->
+                pages[index].isEmpty() && document.getPage(index).hasContents()
+            }.toMutableSet()
+            val extracted = PdfEmbeddedImages.collect(document, media, decode = styledChars > 0,
+                activePages = stripper.imageOperators, renderedPages = rasterPages)
+            // Some valid PDF image codecs are unsupported by PDFBox on Android. Never
+            // silently retain a literal placeholder when the platform can render the page.
+            extracted.forEachIndexed { index, items -> if (items.any { it.text == "〔图片〕" }) rasterPages += index }
+            val rendered = if (rasterPages.isEmpty()) emptyMap() else PdfPageImages.renderPages(bytes, media, rasterPages)
+            val pictures = extracted.mapIndexed { index, items ->
+                rendered[index]?.let { listOf(PdfEmbeddedImages.Item(it, 0f)) } ?: items
+            }
             val content = when {
-                styledChars > 0 && ratio in 0.7f..1.35f -> buildFromPages(pages, pictures)
+                styledChars > 0 && ratio in 0.7f..1.35f -> buildFromPages(
+                    pages.mapIndexed { index, lines -> if (index in rasterPages) emptyList() else lines }, pictures)
                 else -> {
                     val plain = runCatching { PDFTextStripper().apply { sortByPosition = true; lineSeparator = "\n" }.getText(document) }.getOrDefault("")
                     val normalized = ChapterSplitter.normalize(plain)
                     if (normalized.isBlank()) {
-                        if (pictures.all { it.isEmpty() }) throw ParseException(ParseErrorCode.NEEDS_OCR, format)
-                        media = EmbeddedImages()
-                        val images = PdfPageImages.render(bytes, media)
-                        PdfContent(images.mapIndexed { i, token -> ChapterSplitter.Part("第${i + 1}页", token) }, images)
+                        if (rendered.isEmpty()) throw ParseException(ParseErrorCode.NEEDS_OCR, format)
+                        PdfContent(rendered.map { (index, token) -> ChapterSplitter.Part("第${index + 1}页", token) }, rendered.values.toList())
                     } else {
                         // Unusual text streams keep the standard extractor's complete text.
                         val tokens = pictures.flatten().map { it.text }
@@ -74,7 +86,8 @@ class PdfParser : DocumentParser {
             if (parts.all { it.content.isBlank() }) throw ParseException(ParseErrorCode.NO_CONTENT, format)
 
             val title = metaTitle ?: ChapterSplitter.titleFromFileName(displayName)
-            return ParsedDoc(title, metaAuthor, parts, format, images = media.images, sourceParts = content.sourceParts)
+            val referenced = parts.flatMap { part -> DocumentImages.sourceReferences(part.content) }.toSet()
+            return ParsedDoc(title, metaAuthor, parts, format, images = media.images.filterKeys { it in referenced }, sourceParts = content.sourceParts)
         }
     }
 

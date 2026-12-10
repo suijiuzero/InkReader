@@ -1,6 +1,8 @@
 # Ink Reader — User Guide
 
-For version 1.18.2. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
+For version 1.19.0. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
+
+PDF scans, textless vector pages and pages with images that cannot be decoded separately use the full page image. Tap to enlarge. Ordinary text pages still reflow. Full-page images do not create OCR or searchable text. Reimport the original PDF if an older book contains only image placeholder text.
 
 Contents and chapter management remember each chapter's furthest reading position independently. Skipped chapters remain unread. Read chapters turn grey; partly read chapters also show their percentage. Completed chapters have no percentage and stay completed when revisited. The current chapter position marker remains visible. Older versions can migrate only the last known chapter position. Editing chapter content or splitting it again starts new records for changed chapters; undo and full backups preserve the corresponding records.
 

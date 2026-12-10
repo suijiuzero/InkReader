@@ -53,6 +53,7 @@ object DocumentImages {
         return ImageReference(fields[0], width, height)
     }
     fun preview(text: String) = tokenPattern.replace(text, "〔图片〕")
+    internal fun sourceReferences(text: String): Set<String> = tokenPattern.findAll(text).map { it.groupValues[1] }.toSet()
     fun isToken(text: String) = tokenPattern.matches(text.trim())
     data class Rendered(val text: String, val rich: RichChapter?)
     fun render(content: String, images: Map<String, DocumentImage>): Rendered {
