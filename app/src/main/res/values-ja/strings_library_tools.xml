@@ -1,6 +1,8 @@
 <resources>
     <string name="manual_order">手動並べ替え</string>
-    <string name="order_hint">長押しで移動。固定した本が先頭に並び、グループは先頭の本に従います。</string>
+    <string name="order_hint">長押しで移動、グループをタップして中を整理</string>
+    <string name="order_reset">リセット</string>
+    <string name="order_inside">長押しで移動、ピンで固定</string>
     <string name="pin_book">固定</string>
     <string name="unpin_book">固定解除</string>
     <string name="layout_presets">フォントとプリセット</string>

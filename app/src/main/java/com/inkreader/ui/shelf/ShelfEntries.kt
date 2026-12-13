@@ -8,6 +8,17 @@ internal sealed interface ShelfEntry {
     val key: String
     val title: String
     val books: List<Book>
+    // Zero is the legacy group order. Signed, one-based positions preserve both
+    // pinning and rank in old-format backups, even for groups without members.
+    val pinned: Boolean get() = when (this) {
+        is Single -> book.pinned
+        is Group -> if (group.sortOrder == 0) books.any { it.pinned } else group.sortOrder < 0
+    }
+    val position: Long get() = when (this) {
+        is Single -> book.shelfRank.toLong()
+        is Group -> if (group.sortOrder == 0) books.minOfOrNull { it.shelfRank.toLong() } ?: Long.MAX_VALUE
+            else kotlin.math.abs(group.sortOrder.toLong()) - 1
+    }
 
     data class Single(val book: Book) : ShelfEntry {
         override val key get() = "b${book.id}"
@@ -40,8 +51,9 @@ internal fun shelfEntries(books: List<Book>, groups: List<BookGroup>, sort: Shel
         val ranked = entries.associate { it.key to it.books.minWithOrNull(bookOrder) }
         compareBy(nullsLast(bookOrder)) { entry: ShelfEntry -> ranked[entry.key] }
     }
-    val pinned = entries.filter { entry -> entry.books.any { it.pinned } }.mapTo(hashSetOf()) { it.key }
-    return entries.sortedWith(compareBy<ShelfEntry> { it.key !in pinned }.then(comparison).thenBy { it.key })
+    val primary = compareBy<ShelfEntry> { !it.pinned }
+    val order = if (sort == ShelfSort.CUSTOM) primary.thenBy { it.position } else primary
+    return entries.sortedWith(order.then(comparison).thenBy { it.key })
 }
 
 internal enum class ShelfFilter { ALL, UNREAD, READING, FINISHED, GROUPS }

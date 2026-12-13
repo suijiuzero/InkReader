@@ -187,7 +187,7 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
 
     fun groups(): List<BookGroup> {
         readableDatabase.rawQuery(
-            "SELECT * FROM groups ORDER BY sort_order ASC, created ASC, id ASC",
+            "SELECT * FROM groups ORDER BY created ASC, id ASC",
             null
         ).use { c ->
             val out = ArrayList<BookGroup>(c.count)
@@ -291,10 +291,18 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
         }
     }
 
-    fun saveShelfOrder(order: List<Long>, pins: Set<Long>) = inTransaction {
+    fun saveShelfOrder(order: List<Long>, pins: Set<Long>, groups: Map<Long, Int> = emptyMap(),
+        positions: Map<Long, Int> = emptyMap()) = inTransaction {
+        writableDatabase.compileStatement("UPDATE groups SET sort_order=? WHERE id=?").use { stmt ->
+            groups.forEach { (id, position) ->
+                stmt.bindLong(1, position.toLong())
+                stmt.bindLong(2, id)
+                stmt.executeUpdateDelete()
+            }
+        }
         writableDatabase.compileStatement("UPDATE books SET shelf_rank=?, pinned=? WHERE id=?").use { stmt ->
             order.forEachIndexed { rank, id ->
-                stmt.bindLong(1, rank.toLong())
+                stmt.bindLong(1, (positions[id] ?: rank).toLong())
                 stmt.bindLong(2, if (id in pins) 1L else 0L)
                 stmt.bindLong(3, id)
                 stmt.executeUpdateDelete()

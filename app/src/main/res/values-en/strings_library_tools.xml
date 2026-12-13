@@ -1,6 +1,8 @@
 <resources>
     <string name="manual_order">Custom order</string>
-    <string name="order_hint">Hold and drag a book. Pinned books come first. Groups follow their first book.</string>
+    <string name="order_hint">Hold to move. Tap a group to arrange its books.</string>
+    <string name="order_reset">Reset</string>
+    <string name="order_inside">Hold to move. Tap a pin to keep a book first.</string>
     <string name="pin_book">Pin</string>
     <string name="unpin_book">Unpin</string>
     <string name="layout_presets">Fonts and presets</string>

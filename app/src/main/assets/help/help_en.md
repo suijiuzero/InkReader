@@ -1,6 +1,6 @@
 # Ink Reader — User Guide
 
-For version 1.20.0. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
+For version 1.20.1. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
 
 PDF scans, textless vector pages and pages with images that cannot be decoded separately use the full page image. Tap to enlarge. Ordinary text pages still reflow. Full-page images do not create OCR or searchable text. Reimport the original PDF if an older book contains only image placeholder text.
 
@@ -214,6 +214,6 @@ Balanced decorations such as ===第一章 标题=== can be recognized as chapter
 
 Separate imports clean titles and authors. Review likely title matches, compare chapter titles and text with existing books, or skip individual files. Merged source files are exempt. In book details you can review cleanup suggestions before saving.
 
-Choose Custom order in the sorting menu to pin and drag books. Double-tap images to zoom, fit long images to width or browse all illustrations. Original opens the stored image in a system viewer.
+Choose Custom order in the sorting menu to drag and pin books and groups in a three-column grid. Tap a group to arrange its books, then save all changes together. Double-tap images to zoom, fit long images to width or browse all illustrations. Original opens the stored image in a system viewer.
 
 Use Fonts and presets under reading settings to preview and apply TTF or OTF files. Save layouts by name. Reusing a name updates it. Fonts and presets remain local and are excluded from library backups.

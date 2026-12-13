@@ -139,36 +139,53 @@ object ShelfHomeChecks {
             check(container.library.sort == ShelfSort.TITLE)
             click(label(R.string.action_sort)); click(label(R.string.manual_order))
             await("Manual order did not open") { find(label(R.string.pin_book)) != null }
-            val titles = container.library.books.take(3).map { it.title }
-            val first = android.graphics.Rect().also(find(titles[0])!!::getBoundsInScreen)
-            val third = android.graphics.Rect().also(find(titles[2])!!::getBoundsInScreen)
-            val down = SystemClock.uptimeMillis()
-            fun touch(action: Int, y: Float) {
-                val event = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, first.exactCenterX(), y, 0)
-                event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-                try { check(runner.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
+            fun rect(title: String) = android.graphics.Rect().also(
+                visible().first { it.text?.toString() == title }::getBoundsInScreen)
+            fun drag(start: String, end: String) {
+                val first = rect(start)
+                val last = rect(end)
+                val down = SystemClock.uptimeMillis()
+                fun touch(action: Int, t: Float) {
+                    val x = first.exactCenterX() + (last.exactCenterX() - first.exactCenterX()) * t
+                    val y = first.top + (last.top - first.top) * t - first.width() * .65f
+                    val event = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+                    event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    try { check(runner.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
+                }
+                touch(android.view.MotionEvent.ACTION_DOWN, 0f)
+                Thread.sleep(750)
+                repeat(14) { step ->
+                    touch(android.view.MotionEvent.ACTION_MOVE, (step + 1) / 14f)
+                    Thread.sleep(40)
+                }
+                touch(android.view.MotionEvent.ACTION_UP, 1f)
+                Thread.sleep(600)
             }
-            touch(android.view.MotionEvent.ACTION_DOWN, first.exactCenterY())
-            Thread.sleep(750)
-            repeat(12) { step ->
-                touch(android.view.MotionEvent.ACTION_MOVE, first.exactCenterY() + (third.exactCenterY() - first.exactCenterY()) * (step + 1) / 12)
-                Thread.sleep(40)
-            }
-            touch(android.view.MotionEvent.ACTION_UP, third.exactCenterY())
-            Thread.sleep(350)
-            val ordered = titles.sortedBy { android.graphics.Rect().also(find(it)!!::getBoundsInScreen).centerY() }
-            check(ordered == listOf(titles[1], titles[2], titles[0])) { "Unexpected on-screen drag order $ordered ($first to $third)" }
-            val topPin = visible().filter { it.text?.toString() == label(R.string.pin_book) }
-                .minBy { android.graphics.Rect().also(it::getBoundsInScreen).centerY() }
-            var pin: AccessibilityNodeInfo? = topPin
-            while (pin != null && !pin.isClickable) pin = pin.parent
-            check(pin?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+            capture("order-grid")
+            check(kotlin.math.abs(rect("Group 0").top - rect("Group 2").top) <= 3 &&
+                rect("Group 3").top > rect("Group 2").bottom)
+            drag("Group 0", "Group 4")
+            check(rect("Group 0").top > rect("Group 1").top)
+            click("Group 3")
+            await("Grouped books missing") { visible().any { it.text?.toString() == "Cover 3-2" } }
+            capture("order-members")
+            drag("Cover 3-0", "Cover 3-2")
+            check(rect("Cover 3-0").left > rect("Cover 3-2").left)
+            click(label(R.string.action_back))
+            val topPin = visible().filter { it.contentDescription?.toString() == label(R.string.pin_book) }
+                .minBy { android.graphics.Rect().also(it::getBoundsInScreen).let { r -> r.top * 10000 + r.left } }
+            check(topPin.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             await("Pin did not apply") { find(label(R.string.unpin_book)) != null }
             click(label(R.string.layout_save))
-            await("Pin and drag did not persist: $titles -> ${container.library.books.take(4).map { it.title to it.pinned }}") {
-                container.library.sort == ShelfSort.CUSTOM && container.library.books.first().pinned &&
-                    container.library.books.take(3).map { it.title } == listOf(titles[1], titles[2], titles[0])
+            await("Group or child order not saved") {
+                val rows = shelfEntries(container.library.books, container.library.groups, container.library.sort)
+                container.library.sort == ShelfSort.CUSTOM && rows.first().pinned &&
+                    rows.first { it.title == "Group 3" }.books.map { it.title } == listOf("Cover 3-1", "Cover 3-2", "Cover 3-0") &&
+                    rows.indexOfFirst { it.title == "Group 0" } > rows.indexOfFirst { it.title == "Group 3" }
             }
+            click(label(R.string.action_sort)); click(label(R.string.manual_order))
+            click(label(R.string.order_reset)); click(label(R.string.action_cancel))
+            check(container.library.groups.any { it.sortOrder < 0 })
             click(label(R.string.shelf_toggle_view)); check(container.library.view == ShelfView.LIST)
             click(label(R.string.shelf_add_actions)); click(label(R.string.shelf_new_book))
             await("New book dialog missing") { find(label(R.string.action_cancel)) != null }

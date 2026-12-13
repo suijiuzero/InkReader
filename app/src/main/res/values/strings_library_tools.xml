@@ -1,6 +1,8 @@
 <resources>
     <string name="manual_order">自由排序</string>
-    <string name="order_hint">长按拖动书籍。置顶的书排在前面，分组按组内最靠前的书排列。</string>
+    <string name="order_hint">长按拖动排序，点分组整理组内书籍</string>
+    <string name="order_reset">重置</string>
+    <string name="order_inside">长按拖动排序，点图钉置顶</string>
     <string name="pin_book">置顶</string>
     <string name="unpin_book">取消置顶</string>
     <string name="layout_presets">字体与预设</string>
