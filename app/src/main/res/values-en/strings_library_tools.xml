@@ -1,0 +1,30 @@
+<resources>
+    <string name="manual_order">Custom order</string>
+    <string name="order_hint">Hold and drag a book. Pinned books come first. Groups follow their first book.</string>
+    <string name="pin_book">Pin</string>
+    <string name="unpin_book">Unpin</string>
+    <string name="layout_presets">Fonts and presets</string>
+    <string name="add_font">Import font (TTF / OTF)</string>
+    <string name="preset_name">Preset name</string>
+    <string name="store_preset">Save current layout</string>
+    <string name="font_invalid">Choose a valid TTF or OTF file up to 32 MB.</string>
+    <string name="font_missing">Font unavailable. Using built-in font.</string>
+    <string name="image_index">All images</string>
+    <string name="original_image">Original</string>
+    <string name="fit_image">Fit</string>
+    <string name="wide_image">Fit width</string>
+    <string name="duplicate_title">Possible duplicates</string>
+    <string name="duplicate_compare">Compare chapters and text</string>
+    <string name="duplicate_keep">Import anyway</string>
+    <string name="duplicate_skip">Skip matches</string>
+    <string name="duplicate_same">Chapter titles and text match</string>
+    <string name="duplicate_diff">New %1$d chapters, existing %2$d. First difference at chapter %3$d.</string>
+    <string name="duplicate_pair">Incoming / Existing</string>
+    <string name="duplicate_batch">Same title in this batch</string>
+    <string name="duplicate_busy">Comparing…</string>
+    <string name="layout_save">Save</string>
+    <string name="layout_remove">Delete</string>
+    <string name="layout_apply">Apply</string>
+    <string name="layout_close">Close</string>
+    <string name="clean_metadata">Clean up</string>
+</resources>

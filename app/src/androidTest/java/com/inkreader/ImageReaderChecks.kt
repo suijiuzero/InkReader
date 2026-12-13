@@ -243,6 +243,14 @@ object ImageReaderChecks {
                 } == 1) { "Off-screen page images expose accessibility actions in $animation" }
                 click(image)
                 await("Per-chapter image count missing") { find(counter(1, 14)) != null }
+                if (mode == PageMode.PAGE && animation == PageAnimation.SLIDE) {
+                    click(context.getString(R.string.image_index))
+                    await("Gallery index did not show the first illustrated chapter") { find(galleryChapters[0].title) != null }
+                    click(context.getString(R.string.action_back))
+                    await("Closing image index changed the selected image") { find(counter(1, 14)) != null }
+                    check(find(context.getString(R.string.original_image)) != null)
+                    check(find(context.getString(R.string.wide_image)) != null)
+                }
                 if (mode == PageMode.PAGE && animation == PageAnimation.SLIDE && android.os.Build.VERSION.SDK_INT >= 29) {
                     fun savedImages(): Set<Long> {
                         val ids = HashSet<Long>()

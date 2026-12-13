@@ -137,6 +137,38 @@ object ShelfHomeChecks {
             click(label(R.string.shelf_filter_all))
             click(label(R.string.action_sort)); click(label(R.string.shelf_sort_title))
             check(container.library.sort == ShelfSort.TITLE)
+            click(label(R.string.action_sort)); click(label(R.string.manual_order))
+            await("Manual order did not open") { find(label(R.string.pin_book)) != null }
+            val titles = container.library.books.take(3).map { it.title }
+            val first = android.graphics.Rect().also(find(titles[0])!!::getBoundsInScreen)
+            val third = android.graphics.Rect().also(find(titles[2])!!::getBoundsInScreen)
+            val down = SystemClock.uptimeMillis()
+            fun touch(action: Int, y: Float) {
+                val event = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, first.exactCenterX(), y, 0)
+                event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                try { check(runner.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
+            }
+            touch(android.view.MotionEvent.ACTION_DOWN, first.exactCenterY())
+            Thread.sleep(750)
+            repeat(12) { step ->
+                touch(android.view.MotionEvent.ACTION_MOVE, first.exactCenterY() + (third.exactCenterY() - first.exactCenterY()) * (step + 1) / 12)
+                Thread.sleep(40)
+            }
+            touch(android.view.MotionEvent.ACTION_UP, third.exactCenterY())
+            Thread.sleep(350)
+            val ordered = titles.sortedBy { android.graphics.Rect().also(find(it)!!::getBoundsInScreen).centerY() }
+            check(ordered == listOf(titles[1], titles[2], titles[0])) { "Unexpected on-screen drag order $ordered ($first to $third)" }
+            val topPin = visible().filter { it.text?.toString() == label(R.string.pin_book) }
+                .minBy { android.graphics.Rect().also(it::getBoundsInScreen).centerY() }
+            var pin: AccessibilityNodeInfo? = topPin
+            while (pin != null && !pin.isClickable) pin = pin.parent
+            check(pin?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+            await("Pin did not apply") { find(label(R.string.unpin_book)) != null }
+            click(label(R.string.layout_save))
+            await("Pin and drag did not persist: $titles -> ${container.library.books.take(4).map { it.title to it.pinned }}") {
+                container.library.sort == ShelfSort.CUSTOM && container.library.books.first().pinned &&
+                    container.library.books.take(3).map { it.title } == listOf(titles[1], titles[2], titles[0])
+            }
             click(label(R.string.shelf_toggle_view)); check(container.library.view == ShelfView.LIST)
             click(label(R.string.shelf_add_actions)); click(label(R.string.shelf_new_book))
             await("New book dialog missing") { find(label(R.string.action_cancel)) != null }

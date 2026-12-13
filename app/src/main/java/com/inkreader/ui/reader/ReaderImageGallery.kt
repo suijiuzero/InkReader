@@ -96,11 +96,17 @@ internal class ReaderImageGallery(private val session: ReaderSession) {
         else session.gotoChapter(selected.chapter, selected.current.offset)
     }
 
+    suspend fun index(emit: (Int, String, List<GalleryImage>) -> Unit) {
+        session.chapters.forEachIndexed { i, chapter ->
+            val list = images(i)
+            if (list.isNotEmpty()) emit(i, chapter.title, list)
+        }
+    }
+
     private suspend fun images(index: Int): List<GalleryImage> {
         val chapter = session.chapters.getOrNull(index) ?: return emptyList()
         val repo = session.container.repo
-        val text = repo.chapterText(chapter)
-        return repo.chapterRich(chapter, text.length)?.blocks.orEmpty()
+        return repo.chapterRich(chapter, chapter.charCount)?.blocks.orEmpty()
             .filter { it.kind == RichKind.IMAGE }
             .mapNotNull { block ->
                 DocumentImages.reference(block.marker)?.let { GalleryImage(block.start, it) }

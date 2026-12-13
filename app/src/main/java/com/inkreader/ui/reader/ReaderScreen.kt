@@ -420,7 +420,8 @@ fun ReaderScreen(
         var measuredBodySize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
         val prefs = session.prefs
         val bodyColor = p.textPrimary
-        val bodyStyle = remember(
+        val bodyFamily = readerFamily(prefs)
+        val bodyStyle = remember(bodyFamily,
             prefs.fontSize, prefs.lineHeight, prefs.letterSpacing, prefs.font, bodyColor
         ) {
             readingTextStyle(
@@ -429,7 +430,7 @@ fun ReaderScreen(
                 letterSpacingEm = prefs.letterSpacing,
                 sans = prefs.font == com.inkreader.data.model.FontChoice.SANS,
                 color = bodyColor
-            )
+            ).copy(fontFamily = bodyFamily)
         }
 
         val marginDp = prefs.margin.dp
@@ -1749,6 +1750,9 @@ private fun ScrollingBody(
                         item.block.start + item.block.text.length else null
                 }
                 val key = item.chapterIndex to item.block.start
+                // Reused text layouts need not fire another onTextLayout callback.
+                if (visible.offset + visible.size <= info.viewportEndOffset)
+                    return@mapNotNull item.block.start + item.block.text.length
                 val layout = layouts[key] ?: return@mapNotNull null
                 val bottom = (info.viewportEndOffset - visible.offset - (textTops[key] ?: 0f))
                 if (bottom <= 0f) return@mapNotNull null
@@ -1794,6 +1798,20 @@ private fun ScrollingBody(
                     session.onFlowCrossed(item.chapterIndex, item.block.start)
                 }
             }
+        }
+    }
+
+    // Only repair an idle viewport stranded in a newly prepended neighbor.
+    LaunchedEffect(session.chapterIndex, session.flowCurrentStart, flow) {
+        if (session.flowCurrentStart == 0 || session.jumpRequest != null || listState.isScrollInProgress) return@LaunchedEffect
+        val revision = session.navigationRevision
+        val original = session.currentOffset()
+        androidx.compose.runtime.withFrameNanos { }
+        if (session.flowBlocks !== flow || session.navigationRevision != revision || session.jumpRequest != null ||
+            session.changingChapter || listState.isScrollInProgress || manuallyDragging || session.currentOffset() != original) return@LaunchedEffect
+        val visible = listState.layoutInfo.visibleItemsInfo
+        if (visible.isNotEmpty() && visible.all { it.index < session.flowCurrentStart && visibleFlowItem(it) != null }) {
+            session.jumpToOffset(original)
         }
     }
 

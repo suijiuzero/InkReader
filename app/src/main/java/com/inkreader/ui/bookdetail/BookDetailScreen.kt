@@ -1064,6 +1064,14 @@ fun BookDetailScreen(
             SectionLabel(stringResource(R.string.detail_field_author))
             Spacer(Modifier.height(9.dp))
             InkTextField(a, { a = it }, stringResource(R.string.detail_field_author))
+            val suggestion = remember(t, a) { com.inkreader.parse.BookIdentity.resolve("$t.txt", t, a) }
+            if (suggestion.title != t || suggestion.author != a) {
+                InkTextButton(stringResource(R.string.clean_metadata) + " · " +
+                    listOf(suggestion.title, suggestion.author).filter { it.isNotBlank() }.joinToString(" / ")) {
+                    t = suggestion.title
+                    a = suggestion.author
+                }
+            }
             Spacer(Modifier.height(20.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 InkTextButton(stringResource(R.string.action_cancel), color = LocalInkPalette.current.textSecondary) { editingInfo = false }

@@ -42,7 +42,7 @@ enum class FontChoice { SERIF, SANS }
 enum class MarkType { BOOKMARK, TAG, MARK, HIGHLIGHT, NOTE }
 
 /** 书架排序 */
-enum class ShelfSort { RECENT, TITLE, PROGRESS, ADDED }
+enum class ShelfSort { RECENT, TITLE, PROGRESS, ADDED, CUSTOM }
 
 /** 书架视图 */
 enum class ShelfView { GRID, LIST }
@@ -129,7 +129,9 @@ data class Book(
     /** Persisted independently of the title and database id, including logical backups. */
     val coverSeed: String = java.util.UUID.randomUUID().toString(),
     val coverStyle: Int = -1,
-    val coverPalette: Int = -1
+    val coverPalette: Int = -1,
+    val pinned: Boolean = false,
+    val shelfRank: Int = Int.MAX_VALUE
 ) {
     val displayProgress: Float
         get() = if (totalChars <= 0) 0f else progress.coerceIn(0f, 1f)
@@ -200,7 +202,8 @@ data class ReaderPrefs(
     val chapterFlash: Boolean = true,   // 切章时中央那张章节名卡片（跟随全局）
     val ttsRate: Float = 1.0f,
     val ttsPitch: Float = 1.0f,
-    val ttsTimerMinutes: Int = 0        // 0 = 不定时
+    val ttsTimerMinutes: Int = 0,
+    val customFont: String = ""
 )
 
 /** 全文搜索结果 */

@@ -1,0 +1,30 @@
+<resources>
+    <string name="manual_order">手動並べ替え</string>
+    <string name="order_hint">長押しで移動。固定した本が先頭に並び、グループは先頭の本に従います。</string>
+    <string name="pin_book">固定</string>
+    <string name="unpin_book">固定解除</string>
+    <string name="layout_presets">フォントとプリセット</string>
+    <string name="add_font">フォントを追加 (TTF / OTF)</string>
+    <string name="preset_name">プリセット名</string>
+    <string name="store_preset">現在の書式を保存</string>
+    <string name="font_invalid">有効な TTF または OTF ファイルを選択してください（最大 32 MB）</string>
+    <string name="font_missing">フォントが見つからないため内蔵フォントを使用します</string>
+    <string name="image_index">画像一覧</string>
+    <string name="original_image">原寸</string>
+    <string name="fit_image">全体</string>
+    <string name="wide_image">幅に合わせる</string>
+    <string name="duplicate_title">重複の可能性</string>
+    <string name="duplicate_compare">章と本文を比較</string>
+    <string name="duplicate_keep">そのまま追加</string>
+    <string name="duplicate_skip">候補を除外</string>
+    <string name="duplicate_same">章名と本文が一致</string>
+    <string name="duplicate_diff">新規 %1$d 章、既存 %2$d 章。最初の相違は第 %3$d 章</string>
+    <string name="duplicate_pair">追加予定 / 既存</string>
+    <string name="duplicate_batch">同じ名前のファイル</string>
+    <string name="duplicate_busy">比較中…</string>
+    <string name="layout_save">保存</string>
+    <string name="layout_remove">削除</string>
+    <string name="layout_apply">適用</string>
+    <string name="layout_close">閉じる</string>
+    <string name="clean_metadata">自動整理</string>
+</resources>

@@ -1,6 +1,6 @@
 # Ink Reader — User Guide
 
-For version 1.19.0. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
+For version 1.20.0. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
 
 PDF scans, textless vector pages and pages with images that cannot be decoded separately use the full page image. Tap to enlarge. Ordinary text pages still reflow. Full-page images do not create OCR or searchable text. Reimport the original PDF if an older book contains only image placeholder text.
 
@@ -209,3 +209,11 @@ In scrolling mode the background stays fixed in the viewport. Slide, cover and f
 ## Additions in 1.18.1
 
 Balanced decorations such as ===第一章 标题=== can be recognized as chapter headings. DOCX chapters with missing heading styles can be completed from existing styled headings, a continuous number sequence and body evidence; review the preview. Unreliable TXT title prefixes such as divider lines fall back to the filename, preserving the body instead of naming the book after a divider.
+
+## Library and layout tools
+
+Separate imports clean titles and authors. Review likely title matches, compare chapter titles and text with existing books, or skip individual files. Merged source files are exempt. In book details you can review cleanup suggestions before saving.
+
+Choose Custom order in the sorting menu to pin and drag books. Double-tap images to zoom, fit long images to width or browse all illustrations. Original opens the stored image in a system viewer.
+
+Use Fonts and presets under reading settings to preview and apply TTF or OTF files. Save layouts by name. Reusing a name updates it. Fonts and presets remain local and are excluded from library backups.

@@ -189,11 +189,13 @@ class BookRepository(context: Context) {
 
     private fun commitIndexed(document: PreparedTxt, name: String, customTitle: String?, options: SplitOptions,
         cancellation: CoroutineContext, receipt: String = "", onSaved: (Int, Int) -> Unit = { _, _ -> }): Pair<Long, Int> {
-        val title = customTitle?.takeIf { it.isNotBlank() } ?: document.title ?: ChapterSplitter.titleFromFileName(name)
+        val identity = com.inkreader.parse.BookIdentity.resolve(name, document.title,
+            head = document.text.read(0, minOf(document.text.length, 600)))
+        val title = customTitle?.takeIf { it.isNotBlank() } ?: identity.title
         val entries = document.entrySections(name)
         val staged = ArrayList<String>()
         val result = try { ImportWriteQueue(files::write) { cancellation.ensureActive() }.use { writer -> db.inTransaction {
-            val id = db.insertBook(Book(title = title, sourceType = SourceType.TXT, coverHue = hueFromString(title), createdAt = now()))
+            val id = db.insertBook(Book(title = title, author = identity.author, sourceType = SourceType.TXT, coverHue = hueFromString(title), createdAt = now()))
             check(id > 0)
             var chars = 0
             var lastProgress = android.os.SystemClock.elapsedRealtime()
@@ -274,6 +276,7 @@ class BookRepository(context: Context) {
         val sampledFiles: Int = 0,
         val failedFiles: Int = 0,
         val totalFiles: Int = 0,
+        val identity: com.inkreader.parse.BookIdentity? = null,
         val textPreview: String = ""
     )
 
@@ -296,6 +299,8 @@ class BookRepository(context: Context) {
                     val headings = entries.take(4).map { if (options.mode == SplitMode.PER_FILE) ChapterSplitter.titleFromFileName(name) else it.title }
                     ImportPreview(entries.size, entries.map { it.volume }.filter { it.isNotBlank() }.distinct().size,
                         headings, analysis = document.analysisFor(entries), encoding = document.encoding, sampledFiles = 1,
+                        identity = com.inkreader.parse.BookIdentity.resolve(name, document.title,
+                            head = document.text.read(0, minOf(600, document.text.length))),
                         totalFiles = 1, textPreview = document.text.read(0, minOf(180, document.text.length)))
                 }
                 if (indexed != null) return@withContext indexed
@@ -303,6 +308,7 @@ class BookRepository(context: Context) {
             catch (_: Exception) { return@withContext ImportPreview(0, 0, emptyList(), failedFiles = 1, totalFiles = 1) }
         }
         val ordered = if (fileOrder == ImportOrder.AUTO && uris.size > 1) orderByFileName(uris) else uris
+        var identity: com.inkreader.parse.BookIdentity? = null
         val sampleTitles = ArrayList<String>()
         val volumes = LinkedHashSet<String>()
         var totalChapters = 0
@@ -347,6 +353,8 @@ class BookRepository(context: Context) {
             if (parsed == null) { failed++; continue }
             inspected++
             if (i == 0) {
+                if (uris.size == 1) identity = com.inkreader.parse.BookIdentity.resolve(name, parsed.metaTitle, parsed.author,
+                    parsed.parts.firstOrNull()?.content.orEmpty().take(600))
                 firstAnalysis = parsed.analysis?.copy(parts = emptyList())
                 firstEncoding = parsed.encoding
                 firstText = parsed.textPreview
@@ -377,11 +385,60 @@ class BookRepository(context: Context) {
         ImportPreview(
             estimatedChapters = if (inspected == 0) 0 else totalChapters.coerceAtLeast(1),
             volumeCount = volumes.size,
-            sampleTitles = sampleTitles,
+            sampleTitles = sampleTitles, identity = identity,
             sampleVolumes = volumes.take(3),
             analysis = firstAnalysis, encoding = firstEncoding,
             sampledFiles = inspected, failedFiles = failed, totalFiles = ordered.size, textPreview = firstText
         )
+    }
+
+    data class Comparison(val incoming: Int, val existing: Int, val first: Int, val excerpts: String)
+
+    /** Compare the actual import text one chapter at a time, without writing a second book. */
+    suspend fun compareImport(uri: Uri, options: SplitOptions, bookId: Long): Comparison = withContext(Dispatchers.IO) {
+        val ctx = currentCoroutineContext()
+        val existing = db.chaptersOf(bookId)
+        check(existing.isNotEmpty())
+        val name = displayName(uri).orEmpty()
+        val base = ChapterSplitter.titleFromFileName(name)
+        fun compare(size: Int, read: (Int) -> Pair<String, String>): Comparison {
+            for (i in 0 until maxOf(size, existing.size)) {
+                ctx.ensureActive()
+                val new = if (i < size) read(i) else null
+                val old = existing.getOrNull(i)
+                val text = old?.let { files.read(it.fileName) }
+                if (new?.first == old?.title && new?.second == text) continue
+                val a = new?.second.orEmpty()
+                val b = text.orEmpty()
+                var at = 0
+                while (at < minOf(a.length, b.length) && a[at] == b[at]) at++
+                fun excerpt(title: String?, value: String): String {
+                    if (title == null) return "—"
+                    val start = (at - 32).coerceAtLeast(0)
+                    return title + "\n" + value.substring(start, minOf(value.length, at + 70))
+                }
+                return Comparison(size, existing.size, i + 1,
+                    excerpt(new?.first, a) + "\n\n" + excerpt(old?.title, b))
+            }
+            return Comparison(size, existing.size, 0, "")
+        }
+        withIndexed(uri, name, options) { document ->
+            val entries = document.entrySections(name)
+            compare(entries.size) { i ->
+                val entry = entries[i]
+                (if (options.mode == SplitMode.PER_FILE) base else entry.title) to document.body(entry)
+            }
+        } ?: runInterruptible {
+            openParsedFile(uri, name, options, ctx).use { parsed ->
+                val parts = if (options.mode == SplitMode.PER_FILE || options.mode == SplitMode.SMART &&
+                    parsed.sourceType != SourceType.EPUB && com.inkreader.parse.FileChapterHints.hasFileStructure(base))
+                    splitUnitsWithVolume(parsed, base, options) else parsed.parts
+                compare(parts.size) { i ->
+                    val part = parts[i]
+                    part.title to prepareBody(parsed.sourceType, part.content, parsed.images).text
+                }
+            }
+        }
     }
 
     private fun recordImportReceipt(key: String, bookId: Long, chapters: List<Long>? = null) {
@@ -904,13 +961,11 @@ class BookRepository(context: Context) {
         } else {
             parsedFile.parts
         }
-        val metaTitle = parsedFile.metaTitle
-        val author = parsedFile.author
+        val identity = com.inkreader.parse.BookIdentity.resolve(name, parsedFile.metaTitle, parsedFile.author,
+            parsedFile.parts.firstOrNull()?.content.orEmpty().take(600))
+        val author = identity.author
         val sourceType = parsedFile.sourceType
-
-        val title = customTitle?.takeIf { it.isNotBlank() }
-            ?: metaTitle?.takeIf { it.isNotBlank() }
-            ?: fileTitle
+        val title = customTitle?.takeIf { it.isNotBlank() } ?: identity.title
 
         val staged = ArrayList<String>()
         val result = try { ImportWriteQueue(files::write) { cancellation.ensureActive() }.use { writer -> db.inTransaction {

@@ -31,6 +31,7 @@ internal fun shelfEntries(books: List<Book>, groups: List<BookGroup>, sort: Shel
         ShelfSort.RECENT -> compareByDescending(Book::lastReadAt).thenByDescending(Book::createdAt)
         ShelfSort.ADDED -> compareByDescending(Book::createdAt)
         ShelfSort.PROGRESS -> compareByDescending(Book::displayProgress).thenByDescending(Book::lastReadAt)
+        ShelfSort.CUSTOM -> compareBy<Book> { !it.pinned }.thenBy { it.shelfRank }.thenByDescending { it.createdAt }
         ShelfSort.TITLE -> null
     }
     val comparison = if (bookOrder == null) {
@@ -39,7 +40,8 @@ internal fun shelfEntries(books: List<Book>, groups: List<BookGroup>, sort: Shel
         val ranked = entries.associate { it.key to it.books.minWithOrNull(bookOrder) }
         compareBy(nullsLast(bookOrder)) { entry: ShelfEntry -> ranked[entry.key] }
     }
-    return entries.sortedWith(comparison.thenBy { it.key })
+    val pinned = entries.filter { entry -> entry.books.any { it.pinned } }.mapTo(hashSetOf()) { it.key }
+    return entries.sortedWith(compareBy<ShelfEntry> { it.key !in pinned }.then(comparison).thenBy { it.key })
 }
 
 internal enum class ShelfFilter { ALL, UNREAD, READING, FINISHED, GROUPS }

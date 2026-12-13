@@ -207,7 +207,7 @@ fun InkSlider(
 @Composable
 fun <T> InkSegment(
     options: List<Pair<T, String>>,
-    selected: T,
+    selected: T?,
     modifier: Modifier = Modifier,
     onSelect: (T) -> Unit
 ) {
@@ -811,7 +811,7 @@ internal fun ReaderSettingsContent(
         ) {
             Text(
                 text = stringResource(R.string.sheets_preview_text),
-                fontFamily = if (prefs.font == FontChoice.SANS) FontFamily.SansSerif else FontFamily.Serif,
+                fontFamily = readerFamily(prefs),
                 fontSize = prefs.fontSize.sp,
                 lineHeight = (prefs.fontSize * prefs.lineHeight).sp,
                 letterSpacing = (prefs.fontSize * prefs.letterSpacing).sp,
@@ -851,11 +851,11 @@ internal fun ReaderSettingsContent(
             }
         }
 
-        SectionLabel(stringResource(R.string.sheets_section_font))
+        TypographyTools(prefs, onUpdate)
         InkSegment(
             options = listOf(FontChoice.SANS to stringResource(R.string.sheets_font_sans), FontChoice.SERIF to stringResource(R.string.sheets_font_serif)),
-            selected = prefs.font
-        ) { v -> onUpdate({ it.copy(font = v) }) }
+            selected = prefs.font.takeIf { prefs.customFont.isBlank() }
+        ) { v -> onUpdate({ it.copy(font = v, customFont = "") }) }
 
         SectionLabel(stringResource(R.string.sheets_section_page_mode))
         InkSegment(

@@ -7,13 +7,13 @@ An Android reader for local books and annotations, with optional Wi-Fi transfer 
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-brightgreen.svg)](https://developer.android.com/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0-purple.svg)](https://kotlinlang.org/)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
-[![Version](https://img.shields.io/badge/version-1.19.0-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.20.0-orange.svg)](CHANGELOG.md)
 
 [简体中文](#简体中文) ｜ [English](#english)
 
 ## 简体中文
 
-当前版本 **1.19.0（versionCode 75）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
+当前版本 **1.20.0（versionCode 76）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
 
 ### 主要功能
 
@@ -78,7 +78,7 @@ adb -s DEVICE_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 Chapter reading history is independent of the current book position: skipped chapters remain unread, read chapters turn grey, partial chapters also show a percentage, and completed chapters stay grey without a percentage when revisited. Older versions can migrate only the last known chapter position. Newly generated chapters after resplitting start new records; undo and full backups preserve the corresponding records.
 
-Current version: **1.19.0 (versionCode 75)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
+Current version: **1.20.0 (versionCode 76)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
 
 ### Features and workflow
 

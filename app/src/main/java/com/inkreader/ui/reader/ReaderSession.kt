@@ -326,7 +326,7 @@ class ReaderSession(
             append(prefs.fontSize).append('|').append(prefs.lineHeight).append('|')
             append(prefs.paraSpacing).append('|').append(prefs.letterSpacing).append('|')
             append(prefs.margin).append('|').append(prefs.font).append('|')
-            append(prefs.firstLineIndent).append('|')
+            append(prefs.customFont).append('|').append(prefs.firstLineIndent).append('|')
             append(pendingWidth).append('x').append(pendingHeight).append('|')
             // 不使用 TextStyle/字体对象的运行期hash，保证进程重启后仍可复用。
             append(style.fontSize).append('|').append(style.lineHeight).append('|').append(style.letterSpacing).append('|')
@@ -1101,7 +1101,7 @@ class ReaderSession(
         val next = transform(prefs)
         val modeChanged = next.pageMode != prefs.pageMode
         val themeChanged = next.theme != prefs.theme
-        val layoutChanged = next.fontSize != prefs.fontSize || next.lineHeight != prefs.lineHeight ||
+        val layoutChanged = next.customFont != prefs.customFont || next.fontSize != prefs.fontSize || next.lineHeight != prefs.lineHeight ||
             next.paraSpacing != prefs.paraSpacing || next.font != prefs.font || next.margin != prefs.margin ||
             next.firstLineIndent != prefs.firstLineIndent || next.letterSpacing != prefs.letterSpacing || modeChanged
         // 换翻页方式前先记下旧模式下的位置，否则两套坐标会互相打架

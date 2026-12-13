@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -83,6 +86,50 @@ private object ReaderImageCache {
 }
 
 private data class ImageLoad(val bitmap: Bitmap? = null, val done: Boolean = false)
+
+@Composable
+private fun ImageIndex(gallery: ReaderImageGallery, file: (String) -> File, close: () -> Unit) {
+    val groups = remember { mutableStateListOf<Triple<Int, String, List<GalleryImage>>>() }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf(false) }
+    LaunchedEffect(gallery) {
+        try { gallery.index { i, title, images -> groups.add(Triple(i, title, images)) } }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { error = true }
+        finally { loading = false }
+    }
+    androidx.compose.ui.window.Dialog(onDismissRequest = close,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding().padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                InkIconButton(R.drawable.ic_arrow_back, stringResource(R.string.action_back), close, tint = Color.White)
+                Text(stringResource(R.string.image_index), color = Color.White)
+                if (loading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = Color.White)
+            }
+            if (error) Text(stringResource(R.string.reader_image_unavailable), color = Color.White)
+            LazyVerticalGrid(GridCells.Adaptive(96.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                groups.forEach { (chapter, title, images) ->
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Text(title, color = Color.White, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                    items(images, key = { "$chapter/${it.offset}" }) { entry ->
+                        val ref = entry.reference
+                        val thumb by produceState<Bitmap?>(null, ref.key) {
+                            value = withContext(Dispatchers.IO) { runCatching { ReaderImageCache.load(file(ref.key), 384) }.getOrNull() }
+                        }
+                        Box(Modifier.aspectRatio(.8f).background(Color.DarkGray).clickable {
+                            gallery.open(chapter, entry.offset, ref.marker)
+                            close()
+                        }) {
+                            thumb?.let { Image(it.asImageBitmap(), title, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun ReaderImageBlock(
@@ -235,8 +282,10 @@ internal fun ImageGalleryOverlay(gallery: ReaderImageGallery, imageFile: (String
             onDispose { }
         }
     }
-    var scale by remember(page.chapter, page.index) { mutableFloatStateOf(1f) }
-    var offset by remember(page.chapter, page.index) { mutableStateOf(Offset.Zero) }
+    var indexOpen by remember { mutableStateOf(false) }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    var scale by remember(page.chapter, page.index, viewport) { mutableFloatStateOf(1f) }
+    var offset by remember(page.chapter, page.index, viewport) { mutableStateOf(Offset.Zero) }
     val density = LocalDensity.current
     val threshold = with(density) { 64.dp.toPx() }
     val move by rememberUpdatedState(gallery::move)
@@ -246,11 +295,16 @@ internal fun ImageGalleryOverlay(gallery: ReaderImageGallery, imageFile: (String
         val picture = full.bitmap
         if (picture != null) {
             Image(picture.asImageBitmap(), stringResource(R.string.reader_image),
-                Modifier.fillMaxSize()
-                    .pointerInput(page.chapter, page.index) {
+                Modifier.fillMaxSize().onSizeChanged { viewport = it }
+                    .pointerInput(page.chapter, page.index, picture, viewport) {
                         detectTapGestures(onDoubleTap = {
-                            scale = if (scale > 1f) 1f else 2.5f
-                            offset = Offset.Zero
+                            val fit = minOf(size.width.toFloat() / picture.width, size.height.toFloat() / picture.height)
+                            scale = if (scale > 1f) 1f else maxOf(2.5f, size.width / (picture.width * fit)).coerceAtMost(64f)
+                            fun focus(tap: Float, axis: Int, pixels: Int): Float {
+                                val bound = ((pixels * fit * scale - axis) / 2).coerceAtLeast(0f)
+                                return ((axis / 2f - tap) * (scale - 1)).coerceIn(-bound, bound)
+                            }
+                            offset = Offset(focus(it.x, size.width, picture.width), focus(it.y, size.height, picture.height))
                         })
                     }
                     .pointerInput(page.chapter, page.index, picture) {
@@ -264,14 +318,14 @@ internal fun ImageGalleryOverlay(gallery: ReaderImageGallery, imageFile: (String
                                 val pan = event.calculatePan()
                                 if (multiple || scale > 1f) {
                                     transformed = true
-                                    scale = (scale * event.calculateZoom()).coerceIn(1f, 8f)
+                                    scale = (scale * event.calculateZoom()).coerceIn(1f, 64f)
                                     val fit = minOf(size.width.toFloat() / picture.width, size.height.toFloat() / picture.height)
                                     val limitX = ((picture.width * fit * scale - size.width) / 2).coerceAtLeast(0f)
                                     val limitY = ((picture.height * fit * scale - size.height) / 2).coerceAtLeast(0f)
                                     offset = if (scale <= 1f) Offset.Zero else Offset(
                                         (offset.x + pan.x).coerceIn(-limitX, limitX),
                                         (offset.y + pan.y).coerceIn(-limitY, limitY))
-                                    event.changes.forEach { it.consume() }
+                                    if (multiple || pan.getDistance() > 0f) event.changes.forEach { it.consume() }
                                 } else {
                                     travel += pan
                                     if (abs(travel.x) > viewConfiguration.touchSlop) event.changes.forEach { it.consume() }
@@ -293,6 +347,28 @@ internal fun ImageGalleryOverlay(gallery: ReaderImageGallery, imageFile: (String
         }
         InkIconButton(R.drawable.ic_arrow_back, stringResource(R.string.action_back), gallery::close,
             tint = Color.White, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(12.dp))
+        Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(10.dp).background(Color.Black.copy(alpha = .62f))) {
+            Text(stringResource(R.string.image_index), color = Color.White,
+                modifier = Modifier.clickable { indexOpen = true }.padding(12.dp))
+            Text(stringResource(if (scale > 1f) R.string.fit_image else R.string.wide_image), color = Color.White,
+                modifier = Modifier.clickable(enabled = picture != null && viewport.height > 0) {
+                    val bitmap = picture ?: return@clickable
+                    val ratio = viewport.width * bitmap.height.toFloat() / (bitmap.width.toFloat() * viewport.height)
+                    scale = if (scale > 1f) 1f else ratio.coerceIn(1f, 64f)
+                    offset = Offset(0f, viewport.height * (scale - 1f) / 2f)
+                }.padding(12.dp))
+            Text(stringResource(R.string.original_image), color = Color.White,
+                modifier = Modifier.clickable(enabled = picture != null) {
+                    try {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+                        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/*")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    } catch (_: Exception) {
+                        Toast.makeText(context, R.string.reader_image_unavailable, Toast.LENGTH_SHORT).show()
+                    }
+                }.padding(12.dp))
+        }
+        if (indexOpen) ImageIndex(gallery, imageFile) { indexOpen = false }
         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(20.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.reader_image_save), color = Color.White, fontSize = 16.sp,

@@ -247,6 +247,8 @@ fun ShelfScreen(
     var showImportDialog by remember { mutableStateOf(false) }
     var showNewBookDialog by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var sorting by remember { mutableStateOf(false) }
+    if (sorting) ShelfOrderDialog(container) { sorting = false }
     var showMoreMenu by remember { mutableStateOf(false) }
     // 分组相关
     var showCreateGroup by remember { mutableStateOf(false) }
@@ -338,7 +340,7 @@ fun ShelfScreen(
 
     // 选择器回来的文件名：`contentResolver.query` 属于 IO，不能放在组合阶段做
     //（每重组一次就会对每个 URI 重新查一遍，界面会卡）。这里预取一次存下来。
-    var pendingNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingNames by remember(pendingUris) { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(pendingUris) {
         pendingNames = if (pendingUris.isEmpty()) {
             emptyList()
@@ -414,6 +416,7 @@ fun ShelfScreen(
                 ShelfSort.ADDED -> R.string.shelf_sort_added
                 ShelfSort.TITLE -> R.string.shelf_sort_title
                 ShelfSort.PROGRESS -> R.string.shelf_sort_progress
+                ShelfSort.CUSTOM -> R.string.manual_order
             })
             val sortDescription = stringResource(R.string.action_sort)
             Row(
@@ -439,7 +442,8 @@ fun ShelfScreen(
                     ShelfSort.RECENT to stringResource(R.string.shelf_sort_recent),
                     ShelfSort.ADDED to stringResource(R.string.shelf_sort_added),
                     ShelfSort.TITLE to stringResource(R.string.shelf_sort_title),
-                    ShelfSort.PROGRESS to stringResource(R.string.shelf_sort_progress)
+                    ShelfSort.PROGRESS to stringResource(R.string.shelf_sort_progress),
+                    ShelfSort.CUSTOM to stringResource(R.string.manual_order)
                 ).forEach { (s, label) ->
                     DropdownMenuItem(
                         modifier = Modifier.padding(horizontal = 6.dp)
@@ -451,6 +455,7 @@ fun ShelfScreen(
                                 ShelfSort.ADDED -> R.drawable.ic_import
                                 ShelfSort.TITLE -> R.drawable.ic_sort
                                 ShelfSort.PROGRESS -> R.drawable.ic_book
+                                ShelfSort.CUSTOM -> R.drawable.ic_sort
                             }, null, tint = if (lib.sort == s) p.accent else p.textSecondary, size = 22)
                         },
                         text = {
@@ -466,7 +471,8 @@ fun ShelfScreen(
                             if (lib.sort == s) InkIcon(R.drawable.ic_check, null, tint = p.accent, size = 20)
                         },
                         onClick = {
-                            lib.applySort(s); showSortMenu = false
+                            if (s == ShelfSort.CUSTOM) sorting = true else lib.applySort(s)
+                            showSortMenu = false
                         }
                     )
                 }
@@ -697,7 +703,7 @@ fun ShelfScreen(
     }
 
     if (showImportDialog) {
-        ImportDialog(
+        if (pendingNames.size == pendingUris.size) ImportDialog(
             container = container,
             uris = pendingUris,
             fileCount = pendingUris.size,
@@ -1247,6 +1253,7 @@ private fun ImportDialog(
 
     var preview by remember { mutableStateOf<BookRepository.ImportPreview?>(null) }
     var previewLoading by remember { mutableStateOf(false) }
+    var matches by remember(uris) { mutableStateOf(emptyList<Duplicate>()) }
 
     val currentOptions = remember(splitMode, cleanWatermark, unnumberedTitles, modelSuggestions, customPattern, textEncoding, ignoredLines, forcedLines, sourceFingerprint, rememberCorrections) {
         SplitOptions(
@@ -1273,6 +1280,10 @@ private fun ImportDialog(
         }
     }
 
+    if (matches.isNotEmpty()) DuplicateDialog(container, matches, effectiveUris, currentOptions, { matches = emptyList() }) { included ->
+        matches = emptyList()
+        if (included.isEmpty()) onDismiss() else onConfirm(included, mode, null, currentOptions, fileOrder)
+    }
     if (correctionCenter && uris.size == 1) com.inkreader.ui.component.RecognitionCenter(
         container.repo, uris.single(), currentOptions, onDismiss = { correctionCenter = false }, onApply = {
             ignoredLines = it.ignoredHeadingLines; forcedLines = it.forcedHeadingLines
@@ -1286,7 +1297,10 @@ private fun ImportDialog(
             Row(horizontalArrangement = Arrangement.End) {
                 InkTextButton(stringResource(R.string.action_cancel), color = p.textSecondary) { onDismiss() }
                 InkTextButton(stringResource(R.string.shelf_start_import)) {
-                    onConfirm(effectiveUris, mode, title.takeIf { it.isNotBlank() }, currentOptions, fileOrder)
+                    if (mode == ImportMode.SEPARATE) {
+                        matches = duplicateCandidates(effectiveUris.map { nameByUri[it].orEmpty() }, container.library.books, preview?.identity)
+                    }
+                    if (matches.isEmpty()) onConfirm(effectiveUris, mode, title.takeIf { mode == ImportMode.MERGE && it.isNotBlank() }, currentOptions, fileOrder)
                 }
             }
         }
@@ -1303,6 +1317,9 @@ private fun ImportDialog(
             Spacer(Modifier.height(14.dp))
         }
 
+        preview?.identity?.takeIf { mode == ImportMode.SEPARATE }?.let {
+            Text(listOf(it.title, it.author).filter(String::isNotBlank).joinToString(" · "), color = p.textPrimary)
+        }
         // 实时预分章预览卡片
         Column(
             Modifier

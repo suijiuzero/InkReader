@@ -45,7 +45,9 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
               cover_seed TEXT NOT NULL DEFAULT '',
               cover_style INTEGER NOT NULL DEFAULT -1,
               cover_palette INTEGER NOT NULL DEFAULT -1,
-              reader_background TEXT DEFAULT NULL
+              reader_background TEXT DEFAULT NULL,
+              pinned INTEGER NOT NULL DEFAULT 0,
+              shelf_rank INTEGER NOT NULL DEFAULT 2147483647
             )
             """.trimIndent()
         )
@@ -129,6 +131,10 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
         if (old < 7) {
             addColumn(db, "books", "reader_background", "TEXT DEFAULT NULL")
             createReaderBackgrounds(db)
+        }
+        if (old < 9 && new >= 9) {
+            addColumn(db, "books", "pinned", "INTEGER NOT NULL DEFAULT 0")
+            addColumn(db, "books", "shelf_rank", "INTEGER NOT NULL DEFAULT 2147483647")
         }
         if (old < 8 && new >= 8) {
             addColumn(db, "chapters", "read_progress", "REAL NOT NULL DEFAULT 0")
@@ -285,14 +291,26 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
         }
     }
 
+    fun saveShelfOrder(order: List<Long>, pins: Set<Long>) = inTransaction {
+        writableDatabase.compileStatement("UPDATE books SET shelf_rank=?, pinned=? WHERE id=?").use { stmt ->
+            order.forEachIndexed { rank, id ->
+                stmt.bindLong(1, rank.toLong())
+                stmt.bindLong(2, if (id in pins) 1L else 0L)
+                stmt.bindLong(3, id)
+                stmt.executeUpdateDelete()
+            }
+        }
+    }
+
     fun getBooks(sort: ShelfSort): List<Book> {
         val order = when (sort) {
             ShelfSort.RECENT -> "last_read DESC, created DESC"
             ShelfSort.TITLE -> "title COLLATE NOCASE ASC"
             ShelfSort.PROGRESS -> "progress DESC, last_read DESC"
             ShelfSort.ADDED -> "created DESC"
+            ShelfSort.CUSTOM -> "shelf_rank ASC, created DESC"
         }
-        readableDatabase.rawQuery("SELECT * FROM books ORDER BY $order", null).use { c ->
+        readableDatabase.rawQuery("SELECT * FROM books ORDER BY pinned DESC, $order, id DESC", null).use { c ->
             val out = ArrayList<Book>(c.count)
             while (c.moveToNext()) out += bookFrom(c)
             return out
@@ -347,6 +365,8 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
         groupId = c.getColumnIndex("group_id").let { i ->
             if (i >= 0) c.getLong(i) else 0L
         },
+        pinned = c.getInt(c.getColumnIndexOrThrow("pinned")) != 0,
+        shelfRank = c.getInt(c.getColumnIndexOrThrow("shelf_rank")),
         totalChapters = c.getInt(c.getColumnIndexOrThrow("total_chapters")),
         totalChars = c.getInt(c.getColumnIndexOrThrow("total_chars")),
         lastChapterIndex = c.getInt(c.getColumnIndexOrThrow("last_chapter")),
@@ -553,6 +573,6 @@ class InkDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_
 
     companion object {
         private const val DB_NAME = "ink_reader.db"
-        private const val DB_VERSION = 8
+        private const val DB_VERSION = 9
     }
 }

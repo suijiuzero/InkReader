@@ -41,6 +41,7 @@ class PrefsStore(context: Context) {
         lineHeight = sp.getFloat(K_LH, 1.75f),
         paraSpacing = sp.getFloat(K_PARA, 0.6f),
         font = enumOrDefault(sp.getString(K_FONT, null), FontChoice.SANS),
+        customFont = sp.getString("custom_font", "").orEmpty(),
         theme = enumOrDefault(sp.getString(K_THEME, null), ReaderTheme.MIST),
         pageMode = enumOrDefault(sp.getString(K_MODE, null), PageMode.PAGE),
         pageAnimation = enumOrDefault(sp.getString(K_ANIM, null), PageAnimation.SLIDE),
@@ -62,6 +63,7 @@ class PrefsStore(context: Context) {
             .putFloat(K_LH, prefs.lineHeight)
             .putFloat(K_PARA, prefs.paraSpacing)
             .putString(K_FONT, prefs.font.name)
+            .putString("custom_font", prefs.customFont)
             .putString(K_THEME, prefs.theme.name)
             .putString(K_MODE, prefs.pageMode.name)
             .putString(K_ANIM, prefs.pageAnimation.name)

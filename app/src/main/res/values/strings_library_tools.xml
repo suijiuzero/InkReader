@@ -1,0 +1,30 @@
+<resources>
+    <string name="manual_order">自由排序</string>
+    <string name="order_hint">长按拖动书籍。置顶的书排在前面，分组按组内最靠前的书排列。</string>
+    <string name="pin_book">置顶</string>
+    <string name="unpin_book">取消置顶</string>
+    <string name="layout_presets">字体与预设</string>
+    <string name="add_font">导入字体 (TTF / OTF)</string>
+    <string name="preset_name">预设名称</string>
+    <string name="store_preset">保存当前排版</string>
+    <string name="font_invalid">无法读取字体，请选择有效的 TTF 或 OTF 文件（最多 32 MB）</string>
+    <string name="font_missing">字体文件不可用，已使用内置字体</string>
+    <string name="image_index">全书图片</string>
+    <string name="original_image">原图</string>
+    <string name="fit_image">全图</string>
+    <string name="wide_image">适宽</string>
+    <string name="duplicate_title">发现疑似重复书籍</string>
+    <string name="duplicate_compare">对比章节与正文</string>
+    <string name="duplicate_keep">仍然导入</string>
+    <string name="duplicate_skip">跳过疑似重复</string>
+    <string name="duplicate_same">章节标题和正文一致</string>
+    <string name="duplicate_diff">新书 %1$d 章，书架 %2$d 章。首处差异在第 %3$d 章</string>
+    <string name="duplicate_pair">待导入 / 已有</string>
+    <string name="duplicate_batch">同批文件书名相同</string>
+    <string name="duplicate_busy">正在对比…</string>
+    <string name="layout_save">保存</string>
+    <string name="layout_remove">删除</string>
+    <string name="layout_apply">使用</string>
+    <string name="layout_close">关闭</string>
+    <string name="clean_metadata">智能整理</string>
+</resources>
