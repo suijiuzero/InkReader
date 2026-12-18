@@ -35,7 +35,7 @@ fun LibraryBackupControls(container: AppContainer, onRestored: () -> Unit) {
         busy = true; message = ""
         task = scope.launch {
             try {
-                if (restore) { container.repo.restoreBackup(uri); container.library.refresh(); container.library.syncUiTheme(); onRestored() }
+                if (restore) { container.repo.restoreBackup(uri); container.library.refreshAfterRestore(); onRestored() }
                 else container.repo.writeBackup(uri)
                 message = success
             } catch (e: CancellationException) { message = cancelled; throw e }

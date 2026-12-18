@@ -111,7 +111,10 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                 if (bookId == null) context.getSharedPreferences("ink_prefs", Context.MODE_PRIVATE).all.forEach { (key, value) ->
                     if (key in preferenceKeys && value != null) preferences.put(key, JSONObject().put("type", value.javaClass.simpleName).put("value", value))
                 }
-                val manifest = JSONObject().put("format", "ink-reader-library").put("version", 4).put("books", books)
+                val autoTurn = if (bookId == null) com.inkreader.data.prefs.PrefsStore(context).loadAutoTurn() else null
+                val manifest = JSONObject().put("scope", if (bookId == null) "library" else "book")
+                    .put("auto_turn", autoTurn?.let { JSONObject().put("seconds", it.seconds).put("minutes", it.minutes) } ?: JSONObject.NULL)
+                    .put("format", "ink-reader-library").put("version", 4).put("books", books)
                     .put("reader_background_global", globalBackground?.encode() ?: JSONObject.NULL)
                     .put("groups", if (bookId == null) rows("groups", "ORDER BY sort_order,id") else
                         rows("groups", "WHERE id=?", arrayOf(books.getJSONObject(0).optLong("group_id").toString())))
@@ -134,7 +137,8 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
             }
         }
         val prefs = context.getSharedPreferences("ink_prefs", Context.MODE_PRIVATE)
-        val originalPrefs = prefs.all.filterKeys { it in preferenceKeys }
+        val rollbackKeys = preferenceKeys + setOf("auto_turn_seconds", "auto_turn_minutes")
+        val originalPrefs = prefs.all.filterKeys { it in rollbackKeys }
         var prefsChanged = false
         val obsolete = ArrayList<String>(); var obsoleteCover = ""
         try {
@@ -163,6 +167,10 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
             expectedFiles.keys().forEach { name -> val expected = expectedFiles.getJSONObject(name)
                 require(hashes[name] == (expected.getLong("bytes") to expected.getString("sha256"))) { "Archive checksum mismatch" } }
             fun source(path: String) = File(staging, path).also { require(path in hashes && path != "library.json") }
+            val scope = manifest.optString("scope")
+            val savedPrefs = manifest.getJSONObject("preferences")
+            val restoreGlobals = archiveRestoresGlobals(scope, replaceBook != null,
+                !manifest.isNull("reader_background_global"), savedPrefs.length() > 0)
             val books = manifest.getJSONArray("books"); require(books.length() <= 50000)
             val globalBackground = if (manifest.has("reader_background_global") && !manifest.isNull("reader_background_global"))
                 ReaderBackground.decode(manifest.getString("reader_background_global")) else null
@@ -255,9 +263,16 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                     }
                     if (replaceBook != null && !book.has("archive_notes")) { newNotes += id; AtomicFile(File(notes, "book_$id.json")).delete() }
                 }
-                if (replaceBook == null) {
+                if (restoreGlobals) {
                     globalBackground?.let { backgrounds.setGlobal(it) }
-                    val saved = manifest.getJSONObject("preferences"); val editor = prefs.edit()
+                    val saved = savedPrefs; val editor = prefs.edit()
+                    if (!manifest.isNull("auto_turn")) {
+                        val options = manifest.getJSONObject("auto_turn")
+                        val seconds = options.getInt("seconds"); val minutes = options.getInt("minutes")
+                        require(seconds in com.inkreader.data.model.AutoTurnOptions.intervals &&
+                            minutes in com.inkreader.data.model.AutoTurnOptions.durations)
+                        editor.putInt("auto_turn_seconds", seconds).putInt("auto_turn_minutes", minutes)
+                    }
                     preferenceKeys.forEach { editor.remove(it) }
                     saved.keys().forEach { key -> require(key in preferenceKeys); val row = saved.getJSONObject(key)
                         val expectedType = when (key) {
@@ -302,7 +317,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                 try { output.write(previousNotes); atomic.finishWrite(output) } catch (failure: Throwable) { atomic.failWrite(output); t.addSuppressed(failure) }
             }
             if (prefsChanged) {
-                val editor = prefs.edit(); preferenceKeys.forEach { editor.remove(it) }
+                val editor = prefs.edit(); rollbackKeys.forEach { editor.remove(it) }
                 originalPrefs.forEach { (key, value) -> when (value) {
                     is Float -> editor.putFloat(key, value); is Int -> editor.putInt(key, value); is Long -> editor.putLong(key, value)
                     is Boolean -> editor.putBoolean(key, value); is String -> editor.putString(key, value)
@@ -311,4 +326,10 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
             throw t
         } finally { staging.deleteRecursively(); runCatching { files.pruneImagesIfDirty() } }
     }
+}
+
+/** A legacy book snapshot is not permission to overwrite the destination's global preferences. */
+internal fun archiveRestoresGlobals(scope: String, replacingBook: Boolean, hasBackground: Boolean, hasPrefs: Boolean): Boolean {
+    require(scope == "" || scope == "book" || scope == "library") { "Unknown archive scope" }
+    return !replacingBook && (scope == "library" || (scope.isEmpty() && (hasBackground || hasPrefs)))
 }

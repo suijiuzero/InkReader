@@ -49,6 +49,34 @@ object CodeAuditChecks {
                 check(CoverCache.load(context, repo.book(id)!!.coverPath) != null)
                 check(file.isFile && !File(file.path + ".bak").exists())
             }
+            test("single book restore leaves reading and shelf preferences alone") {
+                val prefs = PrefsStore(context)
+                val expected = prefs.load().copy(fontSize = 27f)
+                prefs.save(expected); prefs.shelfSort = ShelfSort.CUSTOM
+                restored()
+                check(prefs.load() == expected && prefs.shelfSort == ShelfSort.CUSTOM)
+            }
+            test("full restore restores auto-turn and live shelf order and layout") {
+                val prefs = PrefsStore(context)
+                val options = com.inkreader.data.model.AutoTurnOptions(37, 45)
+                val list = com.inkreader.data.model.ShelfView.LIST
+                prefs.saveAutoTurn(options); prefs.shelfView = list; prefs.shelfSort = ShelfSort.CUSTOM
+                val archive = LibraryArchive(context, repo.db, repo.files)
+                val output = ByteArrayOutputStream().also { archive.write(it) }.toByteArray()
+                prefs.saveAutoTurn(com.inkreader.data.model.AutoTurnOptions()); prefs.shelfSort = ShelfSort.TITLE
+                prefs.shelfView = com.inkreader.data.model.ShelfView.GRID
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                try {
+                    lateinit var store: LibraryStore
+                    runner.runOnMainSync { store = LibraryStore(repo, prefs, scope, context) }
+                    archive.restore(output.inputStream())
+                    runner.runOnMainSync {
+                        store.refreshAfterRestore()
+                        check(store.sort == ShelfSort.CUSTOM && store.view == list)
+                    }
+                    check(prefs.loadAutoTurn() == options)
+                } finally { scope.cancel() }
+            }
             test("clear restored cover removes actual payload") {
                 val id = restored(); val old = repo.files.coverFile(repo.book(id)!!.coverPath)
                 repo.clearCover(id)

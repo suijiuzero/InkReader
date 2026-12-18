@@ -60,6 +60,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     private var bookId = 0L
     private var bookTitle = ""
     private var chapters: List<Chapter> = emptyList()
+    private var bookProgress = SpeechBookProgress(0) { 0 }
     private var chapterPos = 0
     private var text = ""
     private var readTextLength = 0
@@ -216,6 +217,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             }
             bookTitle = bk.title
             chapters = chs
+            bookProgress = SpeechBookProgress(chs.size) { chs[it].charCount }
             chapterPos = chapterIndex.coerceIn(0, chs.lastIndex)
             loadChapter(chapterPos, offset)
         }
@@ -244,9 +246,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             readTextLength = body.indexOfLast { !it.isWhitespace() }.plus(1).coerceAtLeast(1)
             chapterLanguage = SpeechLanguage.chapter(body)
             sentences = SentenceSplitter.split(body)
-            sentencePos = if (offset < 0) sentences.lastIndex.coerceAtLeast(0) else if (offset > 0) {
-                sentences.indexOfFirst { it.last >= offset }.let { if (it < 0) 0 else it }
-            } else 0
+            sentencePos = SpeechCursor.seek(sentences, offset)
             contentReady = true
             queuedThrough = sentencePos - 1
             TtsBus.update {
@@ -259,8 +259,8 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 )
             }
             updateMetadata(ch.title)
-            if (sentences.isEmpty()) {
-                // 空章节，直接下一章
+            if (sentencePos >= sentences.size) {
+                // Empty chapter or resume after the last audible character.
                 nextChapter()
                 return@launch
             }
@@ -516,6 +516,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                     enqueueAhead()
                     publishState()
                 } else {
+                    sentencePos = nextIdx // Record the end even if sleep stops here.
                     nextChapter()
                 }
             }
@@ -553,8 +554,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
 
     private fun progressOf(): Float {
         if (text.isEmpty()) { return 0f }
-        val r = sentences.getOrNull(sentencePos) ?: return 0f
-        return (r.first.toFloat() / text.length).coerceIn(0f, 1f)
+        return (SpeechCursor.offset(sentences, sentencePos, text.length).toFloat() / text.length).coerceIn(0f, 1f)
     }
 
     // ==================== 定时关闭 ====================
@@ -628,14 +628,12 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun saveProgress(readEnd: Int? = null) {
-        if (bookId <= 0L || chapters.isEmpty()) return
+        if (!contentReady || bookId <= 0L || chapters.isEmpty()) return
         val idx = chapterPos
-        val off = sentences.getOrNull(sentencePos)?.first ?: 0
+        val off = SpeechCursor.offset(sentences, sentencePos, text.length)
         val ch = chapters[idx]
         // 整本书进度：已完成章节字数 + 当前章内偏移
-        val doneChars = chapters.take(idx).sumOf { it.charCount.toLong() }
-        val total = chapters.sumOf { it.charCount.toLong() }.coerceAtLeast(1)
-        val progress = ((doneChars + off) / total.toFloat()).coerceIn(0f, 1f)
+        val progress = bookProgress.fraction(idx, off)
         val savedBookId = bookId
         val token = repo.newProgressToken(savedBookId)
         val chapterRead = ((readEnd ?: off).toFloat() / readTextLength.coerceAtLeast(1)).coerceIn(0f, 1f)

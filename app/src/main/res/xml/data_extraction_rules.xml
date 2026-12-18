@@ -19,5 +19,7 @@
         <include domain="file" path="covers/" />
         <include domain="file" path="images/" />
         <include domain="file" path="recognition-notes/" />
+        <include domain="file" path="reader-backgrounds/" />
+        <include domain="file" path="typefaces/" />
     </device-transfer>
 </data-extraction-rules>

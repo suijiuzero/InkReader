@@ -332,7 +332,9 @@ object ChapterSplitter {
     }
 
     private val excessBlankLines = Regex("\n{3,}")
-    private val watermarkUrl = Regex("(?i)(?:https?://|www\\.|\\b[a-z0-9_-]+\\.(?:com|net|org|cc|la|tw|xyz|top|vip)\\b)")
+    // Explicit ASCII hostname boundaries: Java 17, Java 21 and Android do not
+    // share the same default word boundary next to Chinese characters.
+    private val watermarkUrl = Regex("(?i)(?:https?://|www\\.|(?<![a-z0-9_])[a-z0-9_-]+\\.(?:com|net|org|cc|la|tw|xyz|top|vip)(?![a-z0-9_]))")
     private val watermarkKeywords = listOf(
         "最新章节", "手机阅读", "本站域名", "一秒记住", "无弹窗", "小说网",
         "手打吧", "txt下载", "电子书下载", "求月票", "求订阅", "求收藏", "加更规则"

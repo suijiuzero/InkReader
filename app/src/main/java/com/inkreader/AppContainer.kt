@@ -218,6 +218,14 @@ class LibraryStore(
         uiTheme = prefs.load().theme
     }
 
+    /** A successful archive restore writes preferences outside this store. */
+    fun refreshAfterRestore() {
+        sort = prefs.shelfSort
+        view = prefs.shelfView
+        syncUiTheme()
+        refresh()
+    }
+
     fun applySort(s: ShelfSort) {
         sort = s
         prefs.shelfSort = s

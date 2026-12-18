@@ -400,11 +400,18 @@ fun ReaderScreen(
     // 屏幕亮度
     val activity = ctx as? Activity
     ReaderDiagnostics(activity, container.diagnostics)
-    LaunchedEffect(session.prefs.brightness, activity) {
-        val w = activity?.window ?: return@LaunchedEffect
-        val b = session.prefs.brightness
-        w.attributes = w.attributes.also {
-            it.screenBrightness = if (b < 0f) android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else b
+    // The Activity window is also used by the shelf. Never leak a book's
+    // brightness into the next screen or restore a stale override on return.
+    DisposableEffect(window, isCurrentReader, session.prefs.brightness) {
+        if (window == null || !isCurrentReader) return@DisposableEffect onDispose {}
+        val previous = window.attributes.screenBrightness
+        val level = session.prefs.brightness
+        val applied = if (level < 0f) android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else level
+        window.attributes = window.attributes.also { it.screenBrightness = applied }
+        onDispose {
+            if (window.attributes.screenBrightness == applied) {
+                window.attributes = window.attributes.also { it.screenBrightness = previous }
+            }
         }
     }
 

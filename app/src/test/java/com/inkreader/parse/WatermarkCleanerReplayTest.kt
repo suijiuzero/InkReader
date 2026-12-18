@@ -6,6 +6,12 @@ import java.security.MessageDigest
 import java.util.Random
 
 class WatermarkCleanerReplayTest {
+    @Test fun asciiDomainsBesideChineseTextArePortableAndProseSurvives() {
+        assertEquals("", ChapterSplitter.cleanBodyWatermarks("手机阅读请访问abc.com阅读"))
+        assertEquals("她提到了abc.com阅读。", ChapterSplitter.cleanBodyWatermarks("她提到了abc.com阅读。"))
+        assertEquals("最新章节请访问abc.companion", ChapterSplitter.cleanBodyWatermarks("最新章节请访问abc.companion"))
+    }
+
     @Test fun fiveThousandSyntheticInputsKeepThePreOptimizationOutputDigest() {
         val lines = arrayOf("", " ", "\u3000", "他们按约抵达桥边。", "第一章 求月票求收藏", "第二卷 求月票求收藏",
             "手机阅读请访问 https://example.com", "手机阅读请访问隔壁学校的读者", "求月票 求收藏",

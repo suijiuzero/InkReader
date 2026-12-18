@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <include domain="database" path="." />
+    <include domain="sharedpref" path="." />
+    <exclude domain="sharedpref" path="computer_voice.xml" />
+    <exclude domain="sharedpref" path="ink_diagnostics.xml" />
+    <include domain="file" path="chapters/" />
+    <include domain="file" path="covers/" />
+    <include domain="file" path="images/" />
+    <include domain="file" path="recognition-notes/" />
+    <include domain="file" path="reader-backgrounds/" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="typefaces/" requireFlags="deviceToDeviceTransfer" />
+</full-backup-content>
