@@ -24,6 +24,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.saveable.listSaver
@@ -351,6 +354,10 @@ fun InkRoot(container: AppContainer = InkApp.instance.container) {
     }
     val ttsState by TtsBus.state.collectAsState()
 
+    var listening by rememberSaveable { mutableStateOf(false) }
+    var followRequest by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(ttsState.active) { if (!ttsState.active) listening = false }
+
     fun push(d: Dest) = backStack.add(NavEntry(d))
     fun pop() {
         val closing = backStack.lastOrNull()?.dest
@@ -403,6 +410,7 @@ fun InkRoot(container: AppContainer = InkApp.instance.container) {
     InkTheme(readerTheme = container.library.uiTheme, barRevision = depth) {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             AnimatedContent(
+                modifier = if (listening) Modifier.clearAndSetSemantics { } else Modifier,
                 targetState = currentEntry to depth,
                 transitionSpec = {
                     val oldDepth = initialState.second
@@ -510,7 +518,9 @@ fun InkRoot(container: AppContainer = InkApp.instance.container) {
                             onOpenEditor = { chapterId, title -> push(Dest.Editor(dest.bookId, chapterId, title)) },
                             onOpenDetail = { openDuringLibraryTask(Dest.Detail(it), it) },
                             onGoShelf = { popToShelf() },
-                            isCurrentReader = entry.id == currentEntry.id
+                            onListen = { listening = true },
+                            followRequest = followRequest,
+                            isCurrentReader = entry.id == currentEntry.id && !listening
                         )
 
                         is Dest.Editor -> EditorScreen(
@@ -533,8 +543,16 @@ fun InkRoot(container: AppContainer = InkApp.instance.container) {
             }
 
             // 阅读器自己处理悬浮条与工具栏、面板的层级，根层不重复覆盖。
-            if (ttsState.active && current !is Dest.Reader && current !is Dest.OrderedPicker) {
-                MiniTtsBar(ttsState, Modifier.align(Alignment.BottomCenter))
+            if (!listening && ttsState.active && current !is Dest.Reader && current !is Dest.OrderedPicker) {
+                MiniTtsBar(ttsState, Modifier.align(Alignment.BottomStart), draggable = true) { listening = true }
+            }
+            if (listening && ttsState.active) {
+                com.inkreader.ui.component.ListeningPage(ttsState, { listening = false }) {
+                    listening = false
+                    if (current is Dest.Reader && current.bookId == ttsState.bookId) followRequest++
+                    else openDuringLibraryTask(Dest.Reader(ttsState.bookId, ttsState.chapterIndex,
+                        ttsState.sentenceStart.coerceAtLeast(0)), ttsState.bookId)
+                }
             }
         }
     }

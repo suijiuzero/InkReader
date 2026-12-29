@@ -74,8 +74,6 @@ import com.inkreader.R
 import com.inkreader.data.model.Book
 import com.inkreader.data.model.hasStartedReading
 import com.inkreader.data.model.isUnderOnePercent
-import com.inkreader.tts.TtsService
-import com.inkreader.tts.TtsState
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
 
@@ -459,102 +457,6 @@ fun InkTextButton(
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 10.dp)
     )
-}
-
-// ==================== 朗读悬浮条 ====================
-
-@Composable
-fun MiniTtsBar(state: TtsState, modifier: Modifier = Modifier, includeNavigationBarPadding: Boolean = true) {
-    val ctx = LocalContext.current
-    val p = LocalInkPalette.current
-    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomGap by animateDpAsState(
-        if (includeNavigationBarPadding) bottomInset else 0.dp,
-        animationSpec = tween(160), label = "playbackNavigationGap"
-    )
-
-    AnimatedVisibility(
-        visible = state.active,
-        enter = slideInVertically { it } + fadeIn(),
-        exit = slideOutVertically { it } + fadeOut(),
-        modifier = modifier
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp)
-                .padding(bottom = bottomGap + 12.dp)
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .shadow(10.dp, SheetShape, clip = false)
-                    .clip(SheetShape)
-                    .background(p.surfaceHigh)
-                    .border(1.dp, p.divider, SheetShape)
-            ) {
-                InkProgress(
-                    value = state.chapterProgress,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 12.dp)
-                )
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    InkIcon(R.drawable.ic_headphones, null, tint = p.accent, size = 17)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        val playLabel = stringResource(
-                            if (state.playing) R.string.notif_playing else R.string.tts_paused
-                        )
-                        val sleepMin =
-                            if (state.sleepRemainingMs > 0) (state.sleepRemainingMs / 60000L).toInt() + 1 else 0
-                        val stopSuffix =
-                            if (sleepMin > 0) stringResource(R.string.tts_stop_after_min, sleepMin) else ""
-                        Text(
-                            text = state.chapterTitle.ifBlank { state.bookTitle },
-                            style = InkType.Body.copy(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = p.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = buildString {
-                                append(playLabel)
-                                append("  ·  ${state.chapterIndex + 1}/${state.totalChapters}")
-                                if (stopSuffix.isNotEmpty()) append("  ·  $stopSuffix")
-                            },
-                            style = InkType.Caption.copy(fontSize = 11.sp),
-                            color = p.textFaint,
-                            maxLines = 1
-                        )
-                    }
-                    InkIconButton(R.drawable.ic_prev, stringResource(R.string.tts_prev_sentence), { TtsService.send(ctx, TtsService.ACTION_PREV) }, size = 19)
-                    InkIconButton(
-                        res = if (state.playing) R.drawable.ic_pause else R.drawable.ic_play,
-                        contentDescription = stringResource(
-                            if (state.playing) R.string.tts_pause else R.string.tts_resume
-                        ),
-                        onClick = {
-                            TtsService.send(
-                                ctx,
-                                if (state.playing) TtsService.ACTION_PAUSE else TtsService.ACTION_RESUME
-                            )
-                        },
-                        tint = p.accent,
-                        size = 22
-                    )
-                    InkIconButton(R.drawable.ic_next, stringResource(R.string.tts_next_sentence), { TtsService.send(ctx, TtsService.ACTION_NEXT) }, size = 19)
-                    InkIconButton(R.drawable.ic_close, stringResource(R.string.tts_stop), { TtsService.send(ctx, TtsService.ACTION_STOP) }, size = 18)
-                }
-            }
-        }
-    }
 }
 
 // ==================== 对话框与输入框 ====================

@@ -170,6 +170,29 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 }
             }
 
+            ACTION_REFRESH_VOICE -> {
+                if (started && contentReady) {
+                    computerModel = computerClient.model
+                    loadChapter(chapterPos, SpeechCursor.offset(sentences, sentencePos, text.length))
+                } else if (!started) stopSelf()
+            }
+            ACTION_SEEK -> {
+                val target = intent.getIntExtra(EXTRA_CHAPTER, -1)
+                if (started && target in chapters.indices && intent.getLongExtra(EXTRA_BOOK, 0) == bookId) {
+                    val offset = intent.getIntExtra(EXTRA_OFFSET, 0)
+                    if (target != chapterPos || !contentReady) {
+                        if (contentReady) saveProgress()
+                        loadChapter(target, offset)
+                    } else if (sentences.isNotEmpty()) {
+                        invalidateQueue()
+                        sentencePos = listeningSlot(sentences, offset)
+                        queuedThrough = sentencePos - 1
+                        publishState()
+                        saveProgress()
+                        if (wantPlaying) speakCurrent()
+                    }
+                } else if (!started) stopSelf()
+            }
             ACTION_STOP -> stopEverything()
             ACTION_SET_RATE -> {
                 val r = intent.getFloatExtra(EXTRA_RATE, 1f)
@@ -215,6 +238,9 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             if (bk == null || chs.isEmpty()) {
                 stopEverything(); return@launch
             }
+            val settings = prefs.load()
+            TtsBus.update { it.copy(book = bk, titles = chs.map { chapter -> chapter.title },
+                rate = settings.ttsRate, pitch = settings.ttsPitch) }
             bookTitle = bk.title
             chapters = chs
             bookProgress = SpeechBookProgress(chs.size) { chs[it].charCount }
@@ -251,7 +277,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             queuedThrough = sentencePos - 1
             TtsBus.update {
                 it.copy(
-                    active = true, playing = wantPlaying, bookId = bookId, bookTitle = bookTitle,
+                    body = body, active = true, playing = wantPlaying, bookId = bookId, bookTitle = bookTitle,
                     chapterIndex = index, chapterTitle = ch.title, totalChapters = chapters.size,
                     sentenceStart = sentences.getOrNull(sentencePos)?.first ?: -1,
                     sentenceEnd = sentences.getOrNull(sentencePos)?.last ?: -1,
@@ -266,6 +292,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             }
             applySleepTimer()
             saveProgress()
+            publishState()
             if (wantPlaying) speakCurrent()
         }
     }
@@ -562,6 +589,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     private fun applySleepTimer(reset: Boolean = false) {
         if (!reset && sleepJob?.isActive == true) return
         sleepJob?.cancel()
+        TtsBus.update { it.copy(sleepMode = sleepMode) }
         if (sleepMode == SleepMode.OFF || sleepMode == SleepMode.CHAPTER_END) {
             sleepDeadline = 0L
             TtsBus.update { it.copy(sleepRemainingMs = 0L) }
@@ -790,6 +818,18 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 putExtra(EXTRA_SLEEP, sleep.name)
             }
             startServiceCompat(context, i)
+        }
+
+        const val ACTION_REFRESH_VOICE = "com.inkreader.tts.REFRESH_VOICE"
+        private const val ACTION_SEEK = "com.inkreader.tts.SEEK"
+
+        fun seek(context: Context, book: Long, chapter: Int, offset: Int) {
+            startServiceCompat(context, Intent(context, TtsService::class.java).apply {
+                action = ACTION_SEEK
+                putExtra(EXTRA_BOOK, book)
+                putExtra(EXTRA_CHAPTER, chapter)
+                putExtra(EXTRA_OFFSET, offset)
+            })
         }
 
         fun send(context: Context, action: String) {

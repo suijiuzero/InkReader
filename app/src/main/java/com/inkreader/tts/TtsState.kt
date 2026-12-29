@@ -6,6 +6,10 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** 朗读全局状态。UI 只读，TtsService 写入。 */
 data class TtsState(
+    val book: com.inkreader.data.model.Book? = null,
+    val body: String = "",
+    val titles: List<String> = emptyList(),
+    val sleepMode: SleepMode = SleepMode.OFF,
     val active: Boolean = false,
     val playing: Boolean = false,
     val ready: Boolean = false,

@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Runs the real playback service against a disposable repository, never the user's library. */
 object ComputerVoiceServiceChecks {
-    fun run(runner: Instrumentation) {
+    fun run(runner: Instrumentation, listeningPage: Boolean = false) {
         val target = runner.targetContext
         runner.runOnMainSync { }
         val app = target.applicationContext as InkApp
@@ -42,6 +42,8 @@ object ComputerVoiceServiceChecks {
         val container = AppContainer(isolated)
         var activity: Activity? = null
         val output = Bundle()
+        val paperPrefs = target.getSharedPreferences("listening", 0)
+        val originalPaper = paperPrefs.getString("paper", null)
         try {
             runner.runOnMainSync { field.set(app, container) }
             val bookId = runBlocking {
@@ -69,7 +71,7 @@ object ComputerVoiceServiceChecks {
                 ParcelFileDescriptor.AutoCloseInputStream(runner.uiAutomation.executeShellCommand(
                     "am start --user 0 -f 0x10008000 -n ${target.packageName}/.MainActivity"
                 )).use { it.readBytes() }
-                val deadline = SystemClock.elapsedRealtime() + 5000
+                val deadline = SystemClock.elapsedRealtime() + if (listeningPage) 20000 else 5000
                 while (activityRef.get() == null && SystemClock.elapsedRealtime() < deadline) Thread.sleep(40)
                 activity = activityRef.get() ?: error("Test activity launch blocked")
             } finally { runner.runOnMainSync { app.unregisterActivityLifecycleCallbacks(callbacks) } }
@@ -83,6 +85,45 @@ object ComputerVoiceServiceChecks {
                 }
             }
             start(0)
+            if (listeningPage) {
+                await("No chapter") { TtsBus.state.value.active }
+                command(TtsService.ACTION_PAUSE)
+                await("Not paused") { !TtsBus.state.value.playing }
+                runner.runOnMainSync { TtsService.seek(target, bookId, 0, Int.MAX_VALUE) }
+                await("Seek failed") { TtsBus.state.value.chapterProgress > .85f }
+                fun tap(label: String) {
+                    await("Missing $label") {
+                        if (android.os.Build.VERSION.SDK_INT >= 33) runner.uiAutomation.clearCache()
+                        val rootNode = runner.uiAutomation.rootInActiveWindow ?: return@await false
+                        fun match(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+                            if (node == null) return null
+                            if (node.isVisibleToUser && (node.text?.toString()?.startsWith(label) == true ||
+                                node.contentDescription?.toString() == label)) return node
+                            for (index in node.childCount - 1 downTo 0) match(node.getChild(index))?.let { return it }
+                            return null
+                        }
+                        var node = match(rootNode)
+                        while (node != null && !node.isClickable) node = node.parent
+                        node?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+                    }
+                    Thread.sleep(450)
+                }
+                tap("打开听书页")
+                tap("更多")
+                tap("听书背景")
+                tap("暮海")
+                tap("下一章")
+                await("Chapter change failed") { TtsBus.state.value.chapterIndex == 1 }
+                check(!TtsBus.state.value.playing)
+                tap("边听边读")
+                tap("继续播放")
+                await("Resume failed") { TtsBus.state.value.playing }
+                command(TtsService.ACTION_STOP)
+                await("Stop failed") { !TtsBus.state.value.active }
+                output.putString("stream", "PASS: listening controls")
+                runner.finish(Activity.RESULT_OK, output)
+                return
+            }
             await("Computer playback did not start") { TtsBus.state.value.let { it.active && it.computerVoice && it.playing && !it.buffering } }
             command(TtsService.ACTION_PAUSE)
             await("Pause failed") { !TtsBus.state.value.playing }
@@ -116,6 +157,7 @@ object ComputerVoiceServiceChecks {
                 activity?.finish()
             }
             runner.runOnMainSync { field.set(app, original) }
+            if (listeningPage) paperPrefs.edit().putString("paper", originalPaper).commit()
             container.scope.cancel()
             container.repo.db.close()
             root.deleteRecursively()

@@ -25,6 +25,11 @@ import java.io.File
 @Composable
 fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     val context = LocalContext.current
+    fun refreshPlayback() {
+        if (com.inkreader.tts.TtsBus.state.value.active) {
+            com.inkreader.tts.TtsService.send(context, com.inkreader.tts.TtsService.ACTION_REFRESH_VOICE)
+        }
+    }
     val client = remember { ComputerVoiceClient(context) }
     val scope = rememberCoroutineScope()
     val palette = LocalInkPalette.current
@@ -76,15 +81,15 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     }
     DisposableEffect(Unit) { onDispose { releasePreview() } }
     if (showModels) VoiceModelDialog(selected = model, onDismiss = { showModels = false }, onSave = {
-        model = it; client.model = it; showModels = false
-        message = "已选择${it.title}，试听立即使用；听书请停止后重新开始"
+        model = it; client.model = it; showModels = false; refreshPlayback()
+        message = "已选择${it.title}，播放时从当前句应用"
     })
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("电脑语音", style = InkType.Body, color = palette.textPrimary)
             if (paired) Switch(checked = enabled, onCheckedChange = {
-                enabled = it; client.enabled = it
-                message = "下次开始听书时生效"
+                enabled = it; client.enabled = it; refreshPlayback()
+                message = "电脑语音设置已更新"
             })
         }
         Text("同一 Wi-Fi 下自动连接，电脑离线时用手机语音。首次请启动电脑上的墨阅语音服务。", style = InkType.Caption, color = palette.textSecondary)
@@ -97,8 +102,8 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                     busy = true
                     try {
                         withContext(Dispatchers.IO) { client.pair(code, host) }
-                        paired = true; enabled = true; code = ""
-                        message = "已配对，下次开始听书时自动使用电脑语音"
+                        paired = true; enabled = true; code = ""; refreshPlayback()
+                        message = "已配对，电脑语音已开启"
                     } catch (cancelled: CancellationException) { throw cancelled
                     } catch (error: Exception) { message = error.message ?: "连接失败"
                     } finally { busy = false }
@@ -126,7 +131,7 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 InkTextButton("取消配对", modifier = Modifier.weight(1f)) {
-                    if (!busy) { releasePreview(); client.forget(); paired = false; enabled = false; message = "已取消配对" }
+                    if (!busy) { releasePreview(); client.forget(); refreshPlayback(); paired = false; enabled = false; message = "已取消配对" }
                 }
                 InkTextButton("选择朗读模型", modifier = Modifier.weight(1f)) {
                     if (!busy) showModels = true

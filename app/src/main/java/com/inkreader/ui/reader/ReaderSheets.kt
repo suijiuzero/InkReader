@@ -1104,9 +1104,9 @@ fun TtsSheet(
     val p = LocalInkPalette.current
     val context = LocalContext.current
     val prefs = session.prefs
-    var rate by remember { mutableStateOf(prefs.ttsRate) }
-    var pitch by remember { mutableStateOf(prefs.ttsPitch) }
-    var sleep by remember { mutableStateOf(SleepMode.OFF) }
+    var rate by remember { mutableStateOf(if (state.active) state.rate else prefs.ttsRate) }
+    var pitch by remember { mutableStateOf(if (state.active) state.pitch else prefs.ttsPitch) }
+    var sleep by remember { mutableStateOf(state.sleepMode) }
     var fromPageStart by remember { mutableStateOf(true) }
 
     val permLauncher = rememberLauncherForActivityResult(

@@ -168,6 +168,8 @@ fun ReaderScreen(
     onOpenEditor: (Long, String) -> Unit,
     onOpenDetail: (Long) -> Unit,
     onGoShelf: () -> Unit,
+    onListen: () -> Unit = {},
+    followRequest: Int = 0,
     isCurrentReader: Boolean = true
 ) {
     val scope = rememberCoroutineScope()
@@ -176,6 +178,9 @@ fun ReaderScreen(
     val tts by TtsBus.state.collectAsState()
     val ctx = LocalContext.current
 
+    val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { }
     var chrome by remember { mutableStateOf(false) }
     var showToc by remember { mutableStateOf(false) }
     var showTheme by remember { mutableStateOf(false) }
@@ -354,7 +359,14 @@ fun ReaderScreen(
     }
 
     // 朗读跟随：自动翻到正在朗读的那一
-    LaunchedEffect(tts.sentenceStart, tts.chapterIndex, tts.active) {
+    LaunchedEffect(followRequest) {
+        if (followRequest > 0 && tts.active && tts.bookId == bookId) {
+            chrome = false
+            showTheme = false
+            if (session.chapterIndex == tts.chapterIndex) session.jumpToOffset(tts.sentenceStart)
+        }
+    }
+    LaunchedEffect(tts.sentenceStart, tts.chapterIndex, tts.active, tts.bookId, followRequest) {
         if (!tts.active || tts.bookId != bookId) return@LaunchedEffect
         if (tts.chapterIndex != session.chapterIndex) {
             session.gotoChapter(tts.chapterIndex, tts.sentenceStart.coerceAtLeast(0))
@@ -682,9 +694,11 @@ fun ReaderScreen(
                 }
 
                 // 仅浮层随工具栏升降；正文仍使用完整视口，不触发重新分页。
-                Column(Modifier.align(Alignment.BottomCenter)) {
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
                     if (tts.active && selection == null && !showToc && !showSettings && !showSearch && !showTts) {
-                        MiniTtsBar(tts, includeNavigationBarPadding = !chrome)
+                        if (!chrome && tts.bookId == bookId) {
+                            com.inkreader.ui.component.ReadingPause(tts, Modifier.align(Alignment.CenterHorizontally))
+                        } else MiniTtsBar(tts, includeNavigationBarPadding = !chrome, onOpen = onListen)
                     }
                     AnimatedVisibility(
                         visible = chrome && selection == null,
@@ -716,7 +730,23 @@ fun ReaderScreen(
                             onToc = { showTheme = false; showToc = true },
                             onTheme = { showTheme = !showTheme },
                             onSettings = { showTheme = false; showSettings = true },
-                            onTts = { showTheme = false; showTts = true },
+                            onTts = {
+                                showTheme = false
+                                if (tts.active && tts.bookId == bookId) showTts = true
+                                else {
+                                    autoTurn.stop()
+                                    chrome = false
+                                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                        ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                                        android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                        notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    com.inkreader.tts.TtsService.startReading(ctx, bookId, session.chapterIndex,
+                                        session.currentOffset(), com.inkreader.tts.SleepMode.entries.firstOrNull {
+                                            it.minutes == session.prefs.ttsTimerMinutes
+                                        } ?: com.inkreader.tts.SleepMode.OFF)
+                                }
+                            },
                             onSearch = { showTheme = false; showSearch = true },
                             themeExpanded = showTheme,
                             themePanel = if (showTheme) ({
@@ -866,6 +896,7 @@ fun ReaderScreen(
                 onStart = { offset, sleep ->
                     autoTurn.stop()
                     showTts = false
+                    chrome = false
                     com.inkreader.tts.TtsService.startReading(
                         ctx, bookId, session.chapterIndex, offset, sleep
                     )
@@ -1721,6 +1752,25 @@ private fun ScrollingBody(
         return
     }
 
+    // Keep manual scrolling uninterrupted while the spoken line is already visible.
+    LaunchedEffect(ttsChapter, ttsStart, session.chapterIndex, layoutKey) {
+        if (ttsChapter != session.chapterIndex || ttsStart < 0 || manuallyDragging ||
+            session.changingChapter || session.jumpRequest != null) return@LaunchedEffect
+        val info = listState.layoutInfo
+        val visible = info.visibleItemsInfo.any { row ->
+            val item = visibleFlowItem(row) ?: return@any false
+            val local = ttsStart - item.block.start
+            if (item.chapterIndex != ttsChapter || local !in item.block.text.indices) return@any false
+            val key = ttsChapter to item.block.start
+            val layout = layouts[key] ?: return@any false
+            val line = layout.getLineForOffset(local.coerceAtMost(layout.layoutInput.text.length))
+            val top = row.offset + (textTops[key] ?: 0f)
+            top + layout.getLineTop(line) >= info.viewportStartOffset &&
+                top + layout.getLineBottom(line) <= info.viewportEndOffset
+        }
+        if (!visible) session.jumpToOffset(ttsStart)
+    }
+
     // 段内可见行映射回原文字符位置，避免长段落始终只保存段首。
     LaunchedEffect(listState, session.chapterIndex, layoutKey) {
         snapshotFlow {
@@ -2326,10 +2376,10 @@ private fun buildBodyAnnotated(
         }
     }
     // 正在朗读的句
-    if (ttsStart >= 0 && ttsEnd > ttsStart) {
+    if (ttsStart >= 0 && ttsEnd >= ttsStart) {
         val s = (ttsStart - baseOffset).coerceIn(0, len)
         val e = (ttsEnd + 1 - baseOffset).coerceIn(0, len)
-        if (e > s) addStyle(SpanStyle(color = ttsColor), s, e)
+        if (e > s) addStyle(SpanStyle(background = ttsColor.copy(alpha = 0.21f)), s, e)
     }
     // 当前选中
     if (selection != null) {
