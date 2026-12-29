@@ -55,11 +55,30 @@ object ComputerVoiceServiceChecks {
                 container.repo.saveChapterText(first, (1..20).joinToString("\n") { "$it$sentence" })
                 if (listeningPage) {
                     container.repo.renameChapter(first.id, "海雾散去的时候")
-                    container.repo.saveChapterText(first, "海雾散去的时候，我第一次看见了那座灯塔。\n窗台上搁着一封没有封口的信。潮风翻动信纸，像有人在很轻地叩门。\n我拾起那张纸，等墨迹在晨光里一点点变得清楚。\n远处，一只小船慢慢驶过蓝色的水面。")
+                    container.repo.saveChapterText(first, "　　海雾散去的时候，我第一次看见了那座灯塔。\n窗台上搁着一封没有封口的信。潮风翻动信纸，像有人在很轻地叩门。\n  我拾起那张纸，等墨迹在晨光里一点点变得清楚。\n\t远处，一只小船慢慢驶过蓝色的水面。")
                 }
-                val secondId = container.repo.addEmptyChapter(id, "第二章")
+                val secondTitle = if (listeningPage) "第二章 · 潮声里的远航" else "第二章"
+                val secondId = container.repo.addEmptyChapter(id, secondTitle)
                 val second = container.repo.chapters(id).first { it.id == secondId }
-                container.repo.saveChapterText(second, (1..20).joinToString("\n") { "$it$sentence" })
+                val passages = listOf(
+                    "天刚亮时，码头的铁链已经在潮水里发出轻响。我沿着青石小路走向岸边，昨夜那场雨让一切都像刚刚洗过。",
+                    "远山隐没在薄雾中，海面只露出很窄的一线晨光。渔人把帆一面面升起，没有谁急着说话。",
+                    "那封信仍在外套口袋里。我隔着布料摸到折痕，忽然想起灯塔门前的约定。",
+                    "堤岸尽头停着一艘旧渡船。木板被风浪磨去了原有的颜色，却依然稳稳地托住来往的人。",
+                    "一群海鸟追着船尾掠过，翅膀几乎碰到水面。它们在空中转了一圈，又消失在远处的光里。",
+                    "我们把行李放在靠窗的位置。窗外的村落渐渐缩成一串灰白色的屋顶，像被海水轻轻推远。",
+                    "时间在航行中仿佛变慢了。有人靠着座椅打盹，有人翻阅带来的旧书，只有海浪还在不知疲倦地响着。",
+                    "到了正午，雾气终于散尽。地平线上出现一座熟悉的小岛，山坡上隐约可见白色的石屋。",
+                    "我想起一个关于归途的故事。故事没有写下结尾，或许是因为每个人都要亲自去寻找自己的答案。",
+                    "船长从驾驶室里探出身来，告诉我们再过一会儿就能靠岸。甲板上的人纷纷站起，整理好随身的东西。",
+                    "一束阳光越过栏杆，落在摊开的信纸上。那些字迹本来有些模糊，此刻却一点一点重新清晰起来。",
+                    "岸边传来钟声，海风送来了雨后泥土的气息。我们在陌生的码头相视一笑，继续向前走去。"
+                )
+                container.repo.saveChapterText(second, if (listeningPage) passages.mapIndexed { i, paragraph ->
+                    val indent = when (i % 4) { 0 -> "　　"; 1 -> ""; 2 -> "  "; else -> "\t" }
+                    indent + paragraph
+                }.joinToString("\n")
+                    else (1..20).joinToString("\n") { "$it$sentence" })
                 id
             }
             val activityRef = AtomicReference<Activity?>(null)
@@ -97,22 +116,57 @@ object ComputerVoiceServiceChecks {
                 await("Not paused") { !TtsBus.state.value.playing }
                 runner.runOnMainSync { TtsService.seek(target, bookId, 0, Int.MAX_VALUE) }
                 await("Seek failed") { TtsBus.state.value.let { it.body.isNotBlank() && it.sentenceEnd >= it.body.trimEnd().lastIndex } }
+                fun find(label: String): android.view.accessibility.AccessibilityNodeInfo? {
+                    if (android.os.Build.VERSION.SDK_INT >= 33) runner.uiAutomation.clearCache()
+                    fun match(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+                        if (node == null) return null
+                        if (node.isVisibleToUser && (node.text?.toString()?.trimStart()?.startsWith(label.trimStart()) == true ||
+                            node.contentDescription?.toString() == label)) return node
+                        for (index in node.childCount - 1 downTo 0) match(node.getChild(index))?.let { return it }
+                        return null
+                    }
+                    return match(runner.uiAutomation.rootInActiveWindow)
+                }
+                fun bounds(label: String): android.graphics.Rect {
+                    var node: android.view.accessibility.AccessibilityNodeInfo? = null
+                    await("Missing bounds for $label") { find(label).also { node = it } != null }
+                    return android.graphics.Rect().also { node!!.getBoundsInScreen(it) }
+                }
+                fun touch(vararg coordinates: Int, swipe: Boolean = false) {
+                    val action = if (swipe) "swipe" else "tap"
+                    ParcelFileDescriptor.AutoCloseInputStream(runner.uiAutomation.executeShellCommand(
+                        "input $action " + coordinates.joinToString(" ")
+                    )).use { it.readBytes() }
+                    Thread.sleep(400)
+                }
+                fun expectPanel(visible: Boolean) {
+                    await("Panel visibility $visible") {
+                        find("小说正文")?.stateDescription?.toString() ==
+                            if (visible) "播放面板已显示" else "播放面板已隐藏"
+                    }
+                    await("Progress visibility $visible") { (find("章节进度") != null) == visible }
+                    check(find("收起听书") != null && find("更多") != null) { "Header must remain available" }
+                }
                 fun tap(label: String) {
                     await("Missing $label") {
-                        if (android.os.Build.VERSION.SDK_INT >= 33) runner.uiAutomation.clearCache()
-                        val rootNode = runner.uiAutomation.rootInActiveWindow ?: return@await false
-                        fun match(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
-                            if (node == null) return null
-                            if (node.isVisibleToUser && (node.text?.toString()?.startsWith(label) == true ||
-                                node.contentDescription?.toString() == label)) return node
-                            for (index in node.childCount - 1 downTo 0) match(node.getChild(index))?.let { return it }
-                            return null
-                        }
-                        var node = match(rootNode)
+                        var node = find(label)
                         while (node != null && !node.isClickable) node = node.parent
                         node?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
                     }
                     Thread.sleep(450)
+                }
+                fun expectToolbar() {
+                    val labels = listOf("目录", "定时关闭", "语速与音调", "音色设置", "边听边读")
+                    val boxes = labels.map(::bounds)
+                    val minTouch = (48 * target.resources.displayMetrics.density).toInt() - 2
+                    check(boxes.all { it.width() >= minTouch && it.height() >= minTouch }) { "Toolbar hit targets smaller than 48dp: $boxes" }
+                    check(boxes.maxOf { it.centerY() } - boxes.minOf { it.centerY() } <= 2) { "Toolbar wrapped vertically: $boxes" }
+                    val steps = boxes.zipWithNext { a, b -> b.centerX() - a.centerX() }
+                    check(steps.all { it > 0 } && steps.maxOrNull()!! - steps.minOrNull()!! <= 2) { "Toolbar not evenly spaced: $boxes" }
+                }
+                fun touchTool(label: String) {
+                    val b = bounds(label)
+                    touch(b.centerX(), b.centerY())
                 }
                 fun capture(name: String) {
                     if (!screenshots) return
@@ -133,36 +187,183 @@ object ComputerVoiceServiceChecks {
                 runner.runOnMainSync { TtsService.seek(target, bookId, 0, 32) }
                 await("Seek back failed") { TtsBus.state.value.chapterProgress < .85f }
                 capture("player")
+                expectPanel(true)
+                expectToolbar()
+                val initialText = bounds("窗台上搁着一封")
+                val originalViewport = bounds("小说正文")
+                touch(initialText.centerX(), initialText.centerY())
+                expectPanel(false)
+                val expandedViewport = bounds("小说正文")
+                check(expandedViewport.width() > originalViewport.width() || expandedViewport.height() > originalViewport.height()) {
+                    "Transcript did not expand with controls hidden"
+                }
+                capture("hidden")
+                val expandedText = bounds("窗台上搁着一封")
+                touch(expandedText.centerX(), expandedText.centerY())
+                expectPanel(true)
                 tap("更多")
                 capture("preferences")
                 tap("听书背景")
                 capture("backgrounds")
                 tap("跟随主题")
-                tap("更多")
-                tap("定时关闭")
+                expectToolbar()
+                touchTool("定时关闭")
                 tap("本章结束")
                 await("Sleep preference did not apply") { TtsBus.state.value.sleepMode == SleepMode.CHAPTER_END }
-                tap("更多")
-                tap("语速与音调")
+                await("Timer active state not exposed by toolbar") { find("定时关闭")?.stateDescription?.toString() == "本章结束" }
+                touchTool("语速与音调")
                 capture("speed")
                 tap(target.getString(R.string.action_close))
-                tap("更多")
-                tap("音色设置")
+                touchTool("音色设置")
                 capture("voices")
                 tap(target.getString(R.string.action_close))
-                tap("目录")
+                touchTool("目录")
                 capture("contents")
                 tap(target.getString(R.string.action_close))
+                expectToolbar()
 
                 tap("下一章")
                 await("Chapter change failed") { TtsBus.state.value.chapterIndex == 1 }
                 check(!TtsBus.state.value.playing)
-                tap("边听边读")
+                val viewport = bounds("小说正文")
+                val tapX = viewport.centerX()
+                val tapY = viewport.centerY()
+                touch(tapX, tapY, tapX, tapY, 900, swipe = true)
+                expectPanel(true)
+                touch(tapX, tapY)
+                expectPanel(false)
+                fun currentParagraphVisible(): Boolean {
+                    val current = TtsBus.state.value
+                    val offset = current.sentenceStart.coerceAtLeast(0)
+                    val text = current.body.substring(current.body.lastIndexOf('\n', (offset - 1).coerceAtLeast(0)) + 1).takeWhile { it != '\n' }
+                    return find(text.trimStart()) != null
+                }
+                val rawFirst = TtsBus.state.value.body.lineSequence().first()
+                check(rawFirst.startsWith("　　"))
+                check(find("天刚亮时")?.text?.toString() == rawFirst) { "Original first-line indent was changed by display" }
+                val rawSecond = TtsBus.state.value.body.lineSequence().drop(1).first()
+                check(!rawSecond.first().isWhitespace())
+                check(find("远山隐没")?.text?.toString() == rawSecond) { "Unindented paragraph was altered" }
+                val pausedOffset = TtsBus.state.value.sentenceStart
+                val beforeScroll = bounds("天刚亮时")
+                fun browseForward() {
+                    val area = bounds("小说正文")
+                    touch(area.centerX(), area.top + area.height() * 3 / 4,
+                        area.centerX(), area.top + area.height() / 4, 450, swipe = true)
+                }
+                fun browseBack() {
+                    val area = bounds("小说正文")
+                    touch(area.centerX(), area.top + area.height() / 4,
+                        area.centerX(), area.top + area.height() * 3 / 4, 450, swipe = true)
+                }
+                fun selectedParagraph(): String {
+                    var result: String? = null
+                    val paragraphs = TtsBus.state.value.body.lineSequence().filter { it.isNotBlank() }.toList()
+                    fun textIn(node: android.view.accessibility.AccessibilityNodeInfo?): String? {
+                        if (node == null) return null
+                        val text = node.text?.toString()
+                        if (!text.isNullOrBlank()) paragraphs.firstOrNull { it == text }?.let { return it }
+                        for (i in 0 until node.childCount) textIn(node.getChild(i))?.let { return it }
+                        return null
+                    }
+                    await("No preview paragraph frame") {
+                        result = textIn(find("定位段落"))
+                        result != null && find("从此处播放") != null
+                    }
+                    check(find("返回朗读") == null) { "Unexpected return overlay" }
+                    return result!!
+                }
+                fun spokenOffset(paragraph: String): Int =
+                    TtsBus.state.value.body.indexOf(paragraph) + paragraph.indexOfFirst { !it.isWhitespace() }
+                fun waitForFollow() {
+                    await("Three-second idle follow did not restore", 7500L) { find("从此处播放") == null && find("定位段落") == null }
+                    await("Returned viewport does not contain the actual narration cursor", 7500L) { currentParagraphVisible() }
+                }
+                browseForward()
+                expectPanel(false)
+                val firstAfterScroll = find("天刚亮时")
+                val afterScroll = android.graphics.Rect().also { firstAfterScroll?.getBoundsInScreen(it) }
+                check(firstAfterScroll == null || afterScroll.top < beforeScroll.top) { "Swiping should scroll, not toggle or snap back" }
+                val forwardOffset = spokenOffset(selectedParagraph())
+                check(forwardOffset > pausedOffset)
+                Thread.sleep(900)
+                check(find("从此处播放") != null) { "Returned before three seconds of idle time" }
+                browseBack()
+                expectPanel(false)
+                val backwardOffset = spokenOffset(selectedParagraph())
+                check(backwardOffset < forwardOffset) { "Downward drag did not move the preview backwards" }
+                Thread.sleep(1350)
+                check(find("从此处播放") != null) { "Repeated swipe did not restart the idle timeout" }
+                check(TtsBus.state.value.sentenceStart == pausedOffset && !TtsBus.state.value.playing)
+                waitForFollow()
+                check(TtsBus.state.value.sentenceStart == pausedOffset && !TtsBus.state.value.playing) { "Idle return must not change saved cursor or resume paused playback" }
+
+                browseForward()
+                val selected = selectedParagraph()
+                val selectedOffset = spokenOffset(selected)
+                check(selectedOffset > pausedOffset) { "Preview target must be away from playing position" }
+                capture("browse-hidden")
+                val previewButton = bounds("从此处播放")
+                touch(previewButton.centerX(), previewButton.centerY())
+                await("Selected paragraph did not seek and resume") {
+                    TtsBus.state.value.let { it.playing && selectedOffset in it.sentenceStart..it.sentenceEnd }
+                }
+                await("Follow did not restore on preview play") { find("从此处播放") == null && find("定位段落") == null }
+                expectPanel(false)
+                browseForward()
+                selectedParagraph()
+                check(TtsBus.state.value.active && TtsBus.state.value.playing) { "Manual browsing interrupted playback" }
+                waitForFollow()
+                // Real Android synthesis callbacks can advance while previewing;
+                // after timeout the current (not the old) sentence is followed.
+                await("Narration did not advance after manual browse", 16000L) {
+                    TtsBus.state.value.playing && TtsBus.state.value.sentenceStart > selectedOffset
+                }
+                await("Latest spoken paragraph was not followed") { currentParagraphVisible() }
+                expectPanel(false)
+                val hiddenViewport = bounds("小说正文")
+                touch(hiddenViewport.centerX(), hiddenViewport.centerY())
+                expectPanel(true)
+                check(TtsBus.state.value.active && TtsBus.state.value.playing) { "Showing controls interrupted playback" }
+                tap("暂停播放")
+                await("Pause failed after restoring controls") { !TtsBus.state.value.playing }
+                val beforeVisibleBrowse = TtsBus.state.value.sentenceStart
+                browseForward()
+                selectedParagraph()
+                expectPanel(true)
+                capture("browse-visible")
+                // A stationary held finger is still interaction, even when
+                // the gesture outlasts the return interval.
+                val heldArea = bounds("小说正文")
+                touch(heldArea.centerX(), heldArea.centerY(), heldArea.centerX(), heldArea.centerY(), 3400, swipe = true)
+                check(find("从此处播放") != null) { "Auto-follow returned while finger was still held" }
+                expectPanel(true)
+                waitForFollow()
+                check(TtsBus.state.value.sentenceStart == beforeVisibleBrowse)
+                browseForward()
+                selectedParagraph()
+                tap("收起听书")
+                tap("打开听书页")
+                expectPanel(true)
+                check(find("从此处播放") == null && find("定位段落") == null) { "Reopened listening page restored transient browse state" }
+                check(TtsBus.state.value.sentenceStart == beforeVisibleBrowse && !TtsBus.state.value.playing)
+                await("Reopened page did not follow actual cursor") { currentParagraphVisible() }
+
+                val visibleViewport = bounds("小说正文")
+                touch(visibleViewport.centerX(), visibleViewport.centerY())
+                expectPanel(false)
+                runner.runOnMainSync { TtsService.seek(target, bookId, 1, 350) }
+                await("Hidden transcript seek failed") { TtsBus.state.value.chapterProgress > .1f }
+                await("Current transcript did not follow seek") { currentParagraphVisible() }
+                tap("小说正文")
+                expectPanel(true)
+                expectToolbar()
+                touchTool("边听边读")
                 tap("继续播放")
                 await("Resume failed") { TtsBus.state.value.playing }
                 command(TtsService.ACTION_STOP)
                 await("Stop failed") { !TtsBus.state.value.active }
-                output.putString("stream", "PASS: listening controls")
+                output.putString("stream", "PASS: flat five-icon equal 48dp toolbar, direct tools, active timer, original indentation, 3s idle, preview seek+play, reopen and playback cursor")
                 runner.finish(Activity.RESULT_OK, output)
                 return
             }

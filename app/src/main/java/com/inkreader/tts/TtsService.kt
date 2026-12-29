@@ -180,6 +180,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 val target = intent.getIntExtra(EXTRA_CHAPTER, -1)
                 if (started && target in chapters.indices && intent.getLongExtra(EXTRA_BOOK, 0) == bookId) {
                     val offset = intent.getIntExtra(EXTRA_OFFSET, 0)
+                    if (intent.getBooleanExtra(EXTRA_SEEK_RESUME, false)) wantPlaying = true
                     if (target != chapterPos || !contentReady) {
                         if (contentReady) saveProgress()
                         loadChapter(target, offset)
@@ -822,13 +823,15 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
 
         const val ACTION_REFRESH_VOICE = "com.inkreader.tts.REFRESH_VOICE"
         private const val ACTION_SEEK = "com.inkreader.tts.SEEK"
+        private const val EXTRA_SEEK_RESUME = "seek_resume"
 
-        fun seek(context: Context, book: Long, chapter: Int, offset: Int) {
+        fun seek(context: Context, book: Long, chapter: Int, offset: Int, resume: Boolean = false) {
             startServiceCompat(context, Intent(context, TtsService::class.java).apply {
                 action = ACTION_SEEK
                 putExtra(EXTRA_BOOK, book)
                 putExtra(EXTRA_CHAPTER, chapter)
                 putExtra(EXTRA_OFFSET, offset)
+                putExtra(EXTRA_SEEK_RESUME, resume)
             })
         }
 

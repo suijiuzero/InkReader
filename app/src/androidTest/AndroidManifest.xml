@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Only packaged in androidTest. The test harness explicitly selects this
+             engine on its disposable emulator, never in the production app. -->
+        <service
+            android:name="com.inkreader.QaNarrationEngine"
+            android:label="InkReader QA (silent)"
+            android:exported="true"
+            android:process=":qa_tts">
+            <intent-filter>
+                <action android:name="android.intent.action.TTS_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

@@ -9,6 +9,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -207,25 +212,71 @@ internal fun VoiceSlider(label: String, value: Float, range: ClosedFloatingPoint
 
 @Composable
 internal fun ListeningButton(icon: Int, label: String, ink: Color, onClick: () -> Unit, main: Boolean = false,
-                             enabled: Boolean = true, buttonInk: Color = ink, iconSize: Int = 22) {
+                             enabled: Boolean = true, buttonInk: Color = ink, iconSize: Int = 22, mainSize: Dp = 56.dp) {
     val tint = if (!enabled) ink.copy(alpha = .29f) else if (main) buttonInk else ink
-    Box(Modifier.size(if (main) 58.dp else 48.dp).clip(CircleShape)
+    Box(Modifier.size(if (main) mainSize else 48.dp).clip(CircleShape)
         .then(if (main) Modifier.background(ink) else Modifier)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        InkIcon(icon, label, tint = tint, size = if (main) 28 else iconSize)
+        InkIcon(icon, label, tint = tint, size = if (main) 26 else iconSize)
     }
 }
 
+/**
+ * Flat, equal-width shortcuts: five icons and five independent hit targets.
+ * A small dot communicates nondefault state without changing layout or showing
+ * permanently visible labels. The tooltip and semantics retain the full names.
+ */
+internal data class ListeningToolSpec(
+    val icon: Int,
+    val label: String,
+    val status: String? = null,
+    val action: () -> Unit
+)
+
 @Composable
-internal fun UtilityTile(name: String, value: String?, icon: Int, ink: Color, modifier: Modifier, action: () -> Unit) {
-    val shape = RoundedCornerShape(13.dp)
-    Column(modifier.clip(shape).background(ink.copy(alpha = .055f)).border(1.dp, ink.copy(alpha = .11f), shape)
-        .clickable(role = Role.Button, onClick = action).heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 9.dp)) {
-        InkIcon(icon, null, tint = ink, size = 17)
-        Spacer(Modifier.height(4.dp))
-        Text(name, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, color = ink)
-        if (value != null) Text(value, fontSize = 11.sp, lineHeight = 16.sp,
-            color = ink.copy(alpha = .72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+internal fun ListeningToolRow(
+    actions: List<ListeningToolSpec>, ink: Color, mark: Color, buttonInk: Color
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val minimum = (48 * actions.size).dp
+        val needsScroll = maxWidth < minimum
+        val rowWidth = maxWidth.coerceAtLeast(minimum)
+        Box(Modifier.fillMaxWidth().then(if (needsScroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier)) {
+            Row(Modifier.width(rowWidth), verticalAlignment = Alignment.CenterVertically) {
+                actions.forEach { tool ->
+                    val hint = if (tool.status != null) "${tool.label} · ${tool.status}" else tool.label
+                    // Keep the distribution on a direct Row child; TooltipBox
+                    // has its own anchor layout and must not own Row parent data.
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        TooltipBox(
+                        modifier = Modifier.fillMaxWidth(),
+                        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                        tooltip = {
+                            PlainTooltip(containerColor = ink, contentColor = buttonInk) {
+                                Text(hint, fontSize = 12.sp)
+                            }
+                        },
+                        state = rememberTooltipState()
+                    ) {
+                        Box(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp))
+                            .semantics {
+                                contentDescription = tool.label
+                                tool.status?.let { stateDescription = it }
+                            }
+                            .clickable(role = Role.Button, onClickLabel = tool.label, onClick = tool.action),
+                            contentAlignment = Alignment.Center) {
+                            InkIcon(tool.icon, null, tint = ink, size = 23)
+                            if (tool.status != null) {
+                                Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp)
+                                    .size(4.dp).background(mark, CircleShape))
+                            }
+                        }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
