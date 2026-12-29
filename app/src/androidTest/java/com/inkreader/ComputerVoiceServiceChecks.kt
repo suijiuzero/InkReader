@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Runs the real playback service against a disposable repository, never the user's library. */
 object ComputerVoiceServiceChecks {
-    fun run(runner: Instrumentation, listeningPage: Boolean = false) {
+    fun run(runner: Instrumentation, listeningPage: Boolean = false, screenshots: Boolean = false, dark: Boolean = false) {
         val target = runner.targetContext
         runner.runOnMainSync { }
         val app = target.applicationContext as InkApp
@@ -39,18 +39,24 @@ object ComputerVoiceServiceChecks {
             override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?, errorHandler: DatabaseErrorHandler?) =
                 SQLiteDatabase.openDatabase(getDatabasePath(name).path, factory, SQLiteDatabase.CREATE_IF_NECESSARY, errorHandler)
         }
+        if (listeningPage) isolated.getSharedPreferences("ink_prefs", 0).edit().putString("theme", if (dark) "INK" else "MIST").commit()
         val container = AppContainer(isolated)
         var activity: Activity? = null
         val output = Bundle()
         val paperPrefs = target.getSharedPreferences("listening", 0)
         val originalPaper = paperPrefs.getString("paper", null)
+        if (listeningPage) paperPrefs.edit().putString("paper", "AUTO").commit()
         try {
             runner.runOnMainSync { field.set(app, container) }
             val bookId = runBlocking {
-                val id = container.repo.createManualBook("语音服务隔离测试", "")
+                val id = container.repo.createManualBook(if (listeningPage) "灯塔来信" else "语音服务隔离测试", "")
                 val first = container.repo.chapters(id).single()
                 val sentence = "这是独立的测试内容，用于验证晓晓语音的暂停、继续、跳句以及电脑断线后的自动回退。"
                 container.repo.saveChapterText(first, (1..20).joinToString("\n") { "$it$sentence" })
+                if (listeningPage) {
+                    container.repo.renameChapter(first.id, "海雾散去的时候")
+                    container.repo.saveChapterText(first, "海雾散去的时候，我第一次看见了那座灯塔。\n窗台上搁着一封没有封口的信。潮风翻动信纸，像有人在很轻地叩门。\n我拾起那张纸，等墨迹在晨光里一点点变得清楚。\n远处，一只小船慢慢驶过蓝色的水面。")
+                }
                 val secondId = container.repo.addEmptyChapter(id, "第二章")
                 val second = container.repo.chapters(id).first { it.id == secondId }
                 container.repo.saveChapterText(second, (1..20).joinToString("\n") { "$it$sentence" })
@@ -90,7 +96,7 @@ object ComputerVoiceServiceChecks {
                 command(TtsService.ACTION_PAUSE)
                 await("Not paused") { !TtsBus.state.value.playing }
                 runner.runOnMainSync { TtsService.seek(target, bookId, 0, Int.MAX_VALUE) }
-                await("Seek failed") { TtsBus.state.value.chapterProgress > .85f }
+                await("Seek failed") { TtsBus.state.value.let { it.body.isNotBlank() && it.sentenceEnd >= it.body.trimEnd().lastIndex } }
                 fun tap(label: String) {
                     await("Missing $label") {
                         if (android.os.Build.VERSION.SDK_INT >= 33) runner.uiAutomation.clearCache()
@@ -108,10 +114,46 @@ object ComputerVoiceServiceChecks {
                     }
                     Thread.sleep(450)
                 }
+                fun capture(name: String) {
+                    if (!screenshots) return
+                    runner.waitForIdleSync()
+                    Thread.sleep(240)
+                    val image = checkNotNull(runner.uiAutomation.takeScreenshot()) { "Screenshot unavailable" }
+                    try {
+                        File(target.cacheDir, "listen-$name.png").outputStream().use {
+                            check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                        }
+                    } finally { image.recycle() }
+                }
                 tap("打开听书页")
                 tap("更多")
                 tap("听书背景")
                 tap("暮海")
+                check(paperPrefs.getString("paper", null) == "SEA")
+                runner.runOnMainSync { TtsService.seek(target, bookId, 0, 32) }
+                await("Seek back failed") { TtsBus.state.value.chapterProgress < .85f }
+                capture("player")
+                tap("更多")
+                capture("preferences")
+                tap("听书背景")
+                capture("backgrounds")
+                tap("跟随主题")
+                tap("更多")
+                tap("定时关闭")
+                tap("本章结束")
+                await("Sleep preference did not apply") { TtsBus.state.value.sleepMode == SleepMode.CHAPTER_END }
+                tap("更多")
+                tap("语速与音调")
+                capture("speed")
+                tap(target.getString(R.string.action_close))
+                tap("更多")
+                tap("音色设置")
+                capture("voices")
+                tap(target.getString(R.string.action_close))
+                tap("目录")
+                capture("contents")
+                tap(target.getString(R.string.action_close))
+
                 tap("下一章")
                 await("Chapter change failed") { TtsBus.state.value.chapterIndex == 1 }
                 check(!TtsBus.state.value.playing)

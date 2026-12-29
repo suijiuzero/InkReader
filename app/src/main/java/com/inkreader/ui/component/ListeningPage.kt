@@ -6,10 +6,11 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -22,6 +23,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
@@ -91,16 +93,6 @@ fun MiniTtsBar(state: TtsState, modifier: Modifier = Modifier, includeNavigation
     }
 }
 
-private enum class Paper(val title: String, val top: Long, val bottom: Long, val ink: Long = 0xFFFAFAFA, val mark: Long = 0xFF9DE8FF) {
-    AUTO("跟随主题", 0, 0),
-    SEA("暮海", 0xFF456978, 0xFF182E39),
-    PINE("松烟", 0xFF405D52, 0xFF122C2A, mark = 0xFFB7F5D2),
-    SUNSET("晚霞", 0xFF824D42, 0xFF34232C, mark = 0xFFFFD299),
-    STARS("星夜", 0xFF383963, 0xFF141529, mark = 0xFFD2BDFF),
-    MOON("月白", 0xFFE0EDF6, 0xFFF9F8F4, 0xFF25394A, 0xFF00669A),
-    INK("玄墨", 0xFF222327, 0xFF08090B, mark = 0xFFEEC891)
-}
-
 @Composable
 private fun Backdrop(paper: Paper, playing: Boolean) {
     val p = LocalInkPalette.current
@@ -168,6 +160,7 @@ private fun Lyrics(state: TtsState, ink: Color, mark: Color, modifier: Modifier)
 private fun timeLabel(seconds: Int) = "%02d:%02d".format(seconds / 60, seconds % 60)
 
 @Composable
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 fun ListeningPage(state: TtsState, collapse: () -> Unit, read: () -> Unit) {
     val ctx = LocalContext.current
     val p = LocalInkPalette.current
@@ -176,6 +169,7 @@ fun ListeningPage(state: TtsState, collapse: () -> Unit, read: () -> Unit) {
     val ink = if (paper == Paper.AUTO) p.textPrimary else Color(paper.ink)
     val mark = if (paper == Paper.AUTO) p.accent else Color(paper.mark)
     var sheet by rememberSaveable { mutableStateOf("") }
+    ListeningSystemBars(if (sheet.isEmpty()) paper.topColor() else p.scrim.compositeOver(paper.topColor()), if (sheet.isEmpty()) paper.bottomColor() else p.surface)
     val dismiss = { sheet = "" }
     BackHandler { if (sheet.isEmpty()) collapse() else dismiss() }
     fun seek(index: Int, offset: Int = 0) = TtsService.seek(ctx, state.bookId, index, offset)
@@ -189,134 +183,163 @@ fun ListeningPage(state: TtsState, collapse: () -> Unit, read: () -> Unit) {
         state.sleepMode == SleepMode.CHAPTER_END -> "章末"
         else -> "定时"
     }
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
-        Backdrop(paper, state.playing)
-        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-            val compact = maxHeight < 500.dp
-            Column(Modifier.align(Alignment.Center).widthIn(max = 720.dp).fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    InkIconButton(R.drawable.ic_chevron_down, "收起听书", collapse, tint = ink)
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(title, color = ink, fontWeight = FontWeight.SemiBold, fontSize = 17.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (!compact) Text(state.bookTitle, color = ink.copy(alpha = .65f), fontSize = 12.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val voiceLabel = if (state.computerVoice) state.computerModel.ifBlank { "电脑语音" } else "系统语音"
+    val speedLabel = "%.1f ×".format(state.rate)
+    val open: (String) -> Unit = { sheet = it }
+    @Composable fun Header() {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            ListeningButton(R.drawable.ic_chevron_down, "收起听书", ink, collapse)
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                VoiceMark(mark, Modifier.size(22.dp, 14.dp))
+                Text("墨阅听书", Modifier.padding(start = 7.dp), color = ink, fontSize = 14.sp, lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium, letterSpacing = 1.2.sp)
+            }
+            ListeningButton(R.drawable.ic_more, "更多", ink, { open("更多") })
+        }
+    }
+    @Composable fun Transcript(modifier: Modifier, compact: Boolean) {
+        Column(modifier) {
+            Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = if (compact) 2.dp else 12.dp)) {
+                Text(state.bookTitle.ifBlank { "正在听书" }, color = ink.copy(alpha = .72f),
+                    fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, Modifier.padding(top = 3.dp), color = ink, fontSize = if (compact) 20.sp else 24.sp,
+                    lineHeight = if (compact) 25.sp else 31.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+            }
+            key(state.bookId, state.chapterIndex, state.body) {
+                Lyrics(state, ink, mark, Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+    }
+    @Composable fun Transport(compact: Boolean) {
+        val strip = RoundedCornerShape(22.dp)
+        Column(Modifier.fillMaxWidth().clip(strip).background(ink.copy(alpha = .04f)).border(1.dp, ink.copy(alpha = .11f), strip)
+            .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = 8.dp)) {
+            if (state.buffering || (state.engineMissing && !state.computerVoice)) {
+                Text(if (state.buffering) "正在准备语音…" else "系统朗读引擎不可用，请检查音色设置",
+                    Modifier.padding(horizontal = 6.dp, vertical = 3.dp), color = ink, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("约 " + timeLabel((length * fraction / cps).toInt()), fontSize = 12.sp, color = ink, fontWeight = FontWeight.SemiBold)
+                Text(timeLabel((length / cps).toInt()), fontSize = 12.sp, color = ink.copy(alpha = .72f))
+            }
+            Slider(fraction, { drag = it }, Modifier.fillMaxWidth().height(40.dp).semantics { contentDescription = "章节进度" },
+                onValueChangeFinished = { drag?.let { seek(state.chapterIndex, (length * it).toInt()) }; drag = null },
+                thumb = { Box(Modifier.size(13.dp).background(ink, CircleShape)) },
+                track = { slider ->
+                    Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(ink.copy(alpha = .25f))) {
+                        Spacer(Modifier.fillMaxWidth(slider.value.coerceIn(0f, 1f)).fillMaxHeight().background(ink))
                     }
-                    InkIconButton(R.drawable.ic_more, "更多", { sheet = "更多" }, tint = ink)
+                })
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+                for (direction in listOf(-1, 1)) {
+                    if (direction > 0) {
+                        ListeningButton(R.drawable.ic_prev, "上一章", ink, { seek(state.chapterIndex - 1) }, enabled = state.chapterIndex > 0)
+                        ListeningButton(state.playIcon, state.label, ink, { TtsService.send(ctx, state.toggle) },
+                            main = true, buttonInk = paper.bottomColor())
+                        ListeningButton(R.drawable.ic_next, "下一章", ink, { seek(state.chapterIndex + 1) }, enabled = state.chapterIndex + 1 < state.totalChapters)
+                    }
+                    Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) {
+                        val target = (state.sentenceStart + direction * cps * 15).roundToInt()
+                        seek(state.chapterIndex, (if (direction > 0) maxOf(target, state.sentenceEnd + 1) else target).coerceIn(0, length))
+                    }.semantics { contentDescription = if (direction < 0) "后退15秒" else "前进15秒" }, contentAlignment = Alignment.Center) {
+                        Text(if (direction < 0) "−15s" else "+15s", fontSize = 12.sp, color = ink)
+                    }
                 }
-                key(state.bookId, state.chapterIndex, state.body) {
-                    Lyrics(state, ink, mark, Modifier.fillMaxWidth().weight(1f))
-                }
-                if (state.buffering || (state.engineMissing && !state.computerVoice)) {
-                    Text(if (state.buffering) "正在准备语音…" else "系统朗读引擎不可用，请检查音色设置",
-                        Modifier.align(Alignment.CenterHorizontally), color = mark, fontSize = 13.sp)
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    for (direction in listOf(-1, 1)) {
-                        if (direction == 1) {
-                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("约 ${timeLabel((length * fraction / cps).toInt())} / ${timeLabel((length / cps).toInt())}",
-                                    color = ink.copy(alpha = .78f), fontSize = 12.sp)
-                                Slider(fraction, { drag = it }, Modifier.height(32.dp),
-                                    onValueChangeFinished = {
-                                        drag?.let { seek(state.chapterIndex, (length * it).toInt()) }
-                                        drag = null
-                                    }, colors = SliderDefaults.colors(thumbColor = ink, activeTrackColor = ink,
-                                        inactiveTrackColor = ink.copy(alpha = .22f)))
+            }
+            Spacer(Modifier.height(7.dp))
+            val actions = listOf(Triple("目录", R.drawable.ic_toc, "目录"), Triple(timer, R.drawable.ic_timer, "定时关闭"),
+                Triple("语速", R.drawable.ic_listen_tune, "语速与音调"), Triple("音色设置", R.drawable.ic_headphones, "音色设置"),
+                Triple("边听边读", R.drawable.ic_book, "阅读"))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val cols = if (maxWidth / LocalDensity.current.fontScale.coerceAtLeast(1f) >= 322.dp) 5 else 3
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    actions.chunked(cols).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            row.forEach { (name, icon, page) ->
+                                UtilityTile(name, null, icon, ink, Modifier.weight(1f)) {
+                                    if (page == "阅读") read() else open(page)
+                                }
                             }
-                        }
-                        Text(if (direction < 0) "−15s" else "+15s", Modifier.clip(CircleShape).clickable {
-                            val target = (state.sentenceStart + direction * cps * 15).roundToInt()
-                            val offset = if (direction > 0) maxOf(target, state.sentenceEnd + 1) else target
-                            seek(state.chapterIndex, offset.coerceIn(0, length))
-                        }.padding(horizontal = 8.dp, vertical = 14.dp), color = ink, fontSize = 13.sp)
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable { sheet = "目录" }.padding(8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally) {
-                        InkIcon(R.drawable.ic_toc, null, tint = ink)
-                        Text("目录", color = ink, fontSize = 12.sp)
-                    }
-                    InkIconButton(R.drawable.ic_prev, "上一章", { seek(state.chapterIndex - 1) },
-                        tint = ink, enabled = state.chapterIndex > 0, size = 27)
-                    InkIconButton(state.playIcon, state.label, { TtsService.send(ctx, state.toggle) },
-                        tint = ink, size = if (compact) 34 else 46)
-                    InkIconButton(R.drawable.ic_next, "下一章", { seek(state.chapterIndex + 1) },
-                        tint = ink, enabled = state.chapterIndex + 1 < state.totalChapters, size = 27)
-                    Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable { sheet = "定时关闭" }.padding(8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally) {
-                        InkIcon(R.drawable.ic_timer, null, tint = ink)
-                        Text(timer, color = ink, fontSize = 12.sp)
-                    }
-                }
-                Row(Modifier.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 22.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    @Composable fun Card(name: String, value: String, action: () -> Unit) {
-                        Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                            .background(ink.copy(alpha = .09f)).clickable(onClick = action)
-                            .padding(horizontal = 10.dp, vertical = if (compact) 10.dp else 16.dp)) {
-                            Text(name, color = ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                            if (!compact) Text(value, Modifier.padding(top = 6.dp), color = ink.copy(alpha = .66f),
-                                fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
-                    Card("语速", "%.1f ×".format(state.rate)) { sheet = "语速与音调" }
-                    Card("音色设置", if (state.computerVoice) state.computerModel else "系统语音") { sheet = "音色设置" }
-                    Card("边听边读", title, read)
                 }
             }
         }
-        if (sheet.isNotEmpty()) InkSheet(dismiss, sheet, wrapContentHeight = sheet != "目录") {
-            @Composable fun Option(name: String, selected: Boolean = false, action: () -> Unit) {
-                Text(name, Modifier.fillMaxWidth().clickable(onClick = action).padding(horizontal = 24.dp, vertical = 15.dp),
-                    color = if (selected) p.accent else p.textPrimary,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-            }
-            when (sheet) {
-                "更多" -> {
-                    Option("听书背景　·　${paper.title}") { sheet = "听书背景" }
-                    Option("结束听书") { TtsService.send(ctx, TtsService.ACTION_STOP) }
-                }
-                "听书背景" -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Paper.entries.forEach { item ->
-                        Option(item.title, paper == item) {
-                            paper = item
-                            prefs.edit().putString("paper", item.name).apply()
-                            dismiss()
+    }
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
+        Backdrop(paper, state.playing)
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().then(if (sheet.isEmpty()) Modifier else Modifier.clearAndSetSemantics { }), contentAlignment = Alignment.Center) {
+            val wide = maxWidth >= 600.dp && maxWidth > maxHeight * 1.3f
+            val compact = maxHeight < 540.dp
+            val controlsLimit = maxHeight * .60f
+            Column(Modifier.widthIn(max = if (wide) 1040.dp else 680.dp).fillMaxSize()) {
+                Header()
+                if (wide) {
+                    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                        Transcript(Modifier.weight(1.05f).fillMaxHeight(), true)
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                            Transport(true)
                         }
                     }
+                } else {
+                    Transcript(Modifier.weight(1f).fillMaxWidth(), compact)
+                    Column(Modifier.fillMaxWidth().heightIn(max = controlsLimit).verticalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) { Transport(compact) }
                 }
-                "目录" -> LazyColumn(state = rememberLazyListState(state.chapterIndex)) {
-                    itemsIndexed(state.titles) { i, name ->
-                        Option(name.ifBlank { "第 ${i + 1} 章" }, i == state.chapterIndex) { seek(i); dismiss() }
+            }
+        }
+        if (sheet.isNotEmpty()) key(sheet) {
+            val heading = if (sheet == "更多") "听书首选项" else sheet
+            InkSheet(dismiss, heading, wrapContentHeight = sheet != "目录", maxSheetWidth = 640.dp) {
+                when (sheet) {
+                    "更多" -> ListeningPreferences(paper, speedLabel + "  ·  音调 " + "%.1f".format(state.pitch),
+                        voiceLabel, if (state.sleepRemainingMs > 0) "剩余 " + timer else state.sleepMode.label(), open) {
+                        TtsService.send(ctx, TtsService.ACTION_STOP)
                     }
-                }
-                "定时关闭" -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                    SleepMode.entries.forEach { mode ->
-                        Option(when (mode) {
-                            SleepMode.OFF -> "不开启"
-                            SleepMode.CHAPTER_END -> "本章结束"
-                            else -> "${mode.minutes} 分钟"
-                        }, state.sleepMode == mode) { TtsService.setSleep(ctx, mode); dismiss() }
+                    "听书背景" -> PaperPicker(paper) { item ->
+                        paper = item
+                        prefs.edit().putString("paper", item.name).apply()
+                        dismiss()
                     }
-                }
-                "音色设置" -> Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp)) {
-                    ComputerVoiceSettings(remember(state.body) { SpeechLanguage.chapter(state.body) })
-                    Option("系统语音设置") {
-                        runCatching { ctx.startActivity(android.content.Intent("com.android.settings.TTS_SETTINGS")) }
-                            .onFailure { android.widget.Toast.makeText(ctx, "请从系统设置打开文字转语音", 0).show() }
+                    "目录" -> LazyColumn(modifier = Modifier.selectableGroup(), state = rememberLazyListState(state.chapterIndex.coerceAtLeast(0)),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
+                        itemsIndexed(state.titles) { i, name ->
+                            ChoiceRow(name.ifBlank { "第 ${i + 1} 章" }, i == state.chapterIndex, { seek(i); dismiss() }, "%02d".format(i + 1))
+                        }
                     }
-                }
-                "语速与音调" -> Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
-                    var rate by remember { mutableFloatStateOf(state.rate) }
-                    var pitch by remember { mutableFloatStateOf(state.pitch) }
-                    val commit = { TtsService.setVoice(ctx, rate, pitch) }
-                    Text("语速　%.1f ×".format(rate), color = p.textPrimary)
-                    Slider(rate, { rate = it }, valueRange = .5f..2.5f, steps = 19, onValueChangeFinished = commit)
-                    Text("音调　%.1f".format(pitch), color = p.textPrimary)
-                    Slider(pitch, { pitch = it }, valueRange = .5f..2f, steps = 14, onValueChangeFinished = commit)
+                    "定时关闭" -> Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()
+                        .padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) {
+                        ListeningSection("停止播放的时间")
+                        PrefGroup { SleepMode.entries.forEach { mode ->
+                            ChoiceRow(mode.label(), state.sleepMode == mode, { TtsService.setSleep(ctx, mode); dismiss() })
+                        } }
+                    }
+                    "音色设置" -> Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) {
+                        PrefGroup {
+                            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                                ComputerVoiceSettings(remember(state.body) { SpeechLanguage.chapter(state.body) })
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        PrefGroup { PreferenceRow("系统语音设置", "打开设备的文字转语音设置", R.drawable.ic_settings, {
+                            runCatching { ctx.startActivity(android.content.Intent("com.android.settings.TTS_SETTINGS")) }
+                                .onFailure { android.widget.Toast.makeText(ctx, "请从系统设置打开文字转语音", 0).show() }
+                        }) }
+                    }
+                    "语速与音调" -> Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) {
+                        var rate by remember(state.rate) { mutableFloatStateOf(state.rate) }
+                        var pitch by remember(state.pitch) { mutableFloatStateOf(state.pitch) }
+                        val commit = { TtsService.setVoice(ctx, rate, pitch) }
+                        ListeningSection("朗读参数")
+                        PrefGroup {
+                            VoiceSlider("语速", rate, .5f..2.5f, 19, " ×", { rate = it }, commit)
+                            ListeningRule()
+                            VoiceSlider("音调", pitch, .5f..2f, 14, "", { pitch = it }, commit)
+                        }
+                    }
                 }
             }
         }

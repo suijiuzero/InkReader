@@ -49,7 +49,7 @@ class AuditInstrumentation : Instrumentation() {
 
     override fun onStart() {
         if (auditArguments?.getString("listeningPage") == "true") {
-            ComputerVoiceServiceChecks.run(this, listeningPage = true)
+            ComputerVoiceServiceChecks.run(this, listeningPage = true, screenshots = auditArguments?.getString("screenshots") == "true", dark = auditArguments?.getString("dark") == "true")
             return
         }
         if (auditArguments?.getString("voiceService") == "true") {

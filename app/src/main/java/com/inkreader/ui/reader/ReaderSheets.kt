@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -126,6 +127,7 @@ fun InkSheet(
     title: String,
     maxHeightFraction: Float = 0.84f,
     wrapContentHeight: Boolean = false,
+    maxSheetWidth: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Infinity,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val p = LocalInkPalette.current
@@ -135,6 +137,7 @@ fun InkSheet(
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
+                .widthIn(max = maxSheetWidth)
                 .fillMaxWidth()
                 .then(
                     if (wrapContentHeight) {
