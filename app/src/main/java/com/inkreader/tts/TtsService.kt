@@ -67,6 +67,11 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     private var chapterLanguage = "zh-CN"
     private var phoneLanguage: String? = null
     private var sentences: List<IntRange> = emptyList()
+    private var baseSentences: List<IntRange> = emptyList()
+    private val pageBoundariesByChapter = linkedMapOf<Int, IntArray>()
+    private var pendingPageBoundaryUpdate = false
+    private var actualSpeechOffset = -1
+    private var lastComputerFailure: String? = null
     private var sentencePos = 0
     private var sleepMode = SleepMode.OFF
     private var started = false
@@ -100,15 +105,20 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     }
     private fun snapshotVoicePreferences() {
         computerModel = computerClient.model
-        computerThreeEnabled = computerClient.threeVoice
+        computerThreeEnabled = computerModel.usesComputer && computerClient.threeVoice
         computerThreeChoice = computerClient.threeChoice
     }
     private var computerJob: Job? = null
     private var nextAudio: Pair<Int, Deferred<ComputerAudio>>? = null
     private var player: MediaPlayer? = null
     private var playerFile: File? = null
+    private var playerPrepared = false
+    private var playerOrigin: PlaybackOrigin? = null
+    private var playerIsNeural = false
     private var computerProbeJob: Job? = null
     private var nextComputerProbeAt = 0L
+    private var lastComputerNetwork = ""
+    private var networkProbeWanted = false
 
     private val repo get() = (application as InkApp).container.repo
     private val prefs get() = (application as InkApp).container.prefs
@@ -164,12 +174,16 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 pendingComputer = null
                 voiceRefreshPending = false
                 computer = null
+                lastComputerNetwork = ""; networkProbeWanted = false
                 bookId = intent.getLongExtra(EXTRA_BOOK, 0L)
                 chapters = emptyList()
                 text = ""
-                sentences = emptyList()
+                sentences = emptyList(); baseSentences = emptyList()
+                pageBoundariesByChapter.clear(); pendingPageBoundaryUpdate = false
+                actualSpeechOffset = -1; lastComputerFailure = null
                 sentencePos = 0
                 val requestedChapter = intent.getIntExtra(EXTRA_CHAPTER, 0)
+                intent.getIntArrayExtra(EXTRA_PAGE_BOUNDARIES)?.let { rememberPageBoundaries(requestedChapter, it) }
                 val offset = intent.getIntExtra(EXTRA_OFFSET, 0)
                 val modeName = intent.getStringExtra(EXTRA_SLEEP)
                 sleepMode = runCatching { SleepMode.valueOf(modeName ?: "OFF") }.getOrDefault(SleepMode.OFF)
@@ -208,6 +222,14 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 } else if (started) snapshotVoicePreferences()
                 else stopSelf()
             }
+            ACTION_PAGE_BOUNDARIES -> {
+                val chapter = intent.getIntExtra(EXTRA_CHAPTER, -1)
+                val boundaries = intent.getIntArrayExtra(EXTRA_PAGE_BOUNDARIES)
+                if (started && intent.getLongExtra(EXTRA_BOOK, 0L) == bookId && boundaries != null &&
+                    chapter >= 0 && (!contentReady || chapter in (chapterPos - 1)..(chapterPos + 1))) {
+                    receivePageBoundaries(chapter, boundaries)
+                }
+            }
             ACTION_SEEK -> {
                 val target = intent.getIntExtra(EXTRA_CHAPTER, -1)
                 if (started && target in chapters.indices && intent.getLongExtra(EXTRA_BOOK, 0) == bookId) {
@@ -217,6 +239,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                         if (contentReady) saveProgress()
                         loadChapter(target, offset)
                     } else if (sentences.isNotEmpty()) {
+                        actualSpeechOffset = -1
                         invalidateQueue()
                         resetPreparation()
                         sentencePos = listeningSlot(sentences, offset)
@@ -236,10 +259,13 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 val saved = prefs.load()
                 prefs.save(saved.copy(ttsRate = r, ttsPitch = p))
                 TtsBus.update { it.copy(rate = r, pitch = p) }
-                if (started) resetPreparation()
-                if (computer != null && started && wantPlaying) {
-                    invalidateQueue()
-                    speakCurrent()
+                if (started) {
+                    resetPreparation()
+                    // Apply new rate/pitch to the next unit; keep the current audible
+                    // PCM/TTS intact, and discard any old-rate prefetched audio.
+                    nextAudio?.second?.cancel(); nextAudio = null
+                    if (wantPlaying && player == null && computerJob?.isActive != true && queuedThrough < sentencePos)
+                        speakCurrent()
                 }
             }
 
@@ -298,19 +324,25 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         val ch = chapters[index]
         chapterJob = scope.launch {
             val body = repo.chapterText(ch)
-            val connected = if (continuation) computer ?: pendingComputer
+            val connected = if (!computerModel.usesComputer) null else if (continuation) computer ?: pendingComputer
                 else withContext(Dispatchers.IO) { computerClient.connect() }
             if (!isActive || generation != requestGeneration || !started) return@launch
-            if (!continuation) nextComputerProbeAt = SystemClock.elapsedRealtime() + 30_000
+            if (!continuation) nextComputerProbeAt = SystemClock.elapsedRealtime() + 12_000
             computer = connected
             pendingComputer = null
-            TtsBus.update { it.copy(computerVoice = connected != null, computerModel = computerModel.title) }
+            actualSpeechOffset = -1
+            lastComputerFailure = null
+            pendingPageBoundaryUpdate = false
+            TtsBus.update { it.copy(computerVoice = connected != null, computerModel = computerModel.title,
+                actualVoiceLabel = "", actualVoiceDetail = "", speechOffset = -1) }
             chapterPos = index
             text = body
             readTextLength = body.indexOfLast { !it.isWhitespace() }.plus(1).coerceAtLeast(1)
             chapterLanguage = SpeechLanguage.chapter(body)
-            sentences = SentenceSplitter.split(body)
+            baseSentences = SentenceSplitter.split(body)
+            sentences = PageSpeechBoundaries.split(body, baseSentences, pageBoundariesByChapter[index] ?: intArrayOf())
             sentencePos = SpeechCursor.seek(sentences, offset)
+            pageBoundariesByChapter.keys.retainAll { it in (index - 1)..(index + 1) }
             contentReady = true
             if (computerThreeEnabled) {
                 TtsBus.update { it.copy(threeVoiceStatus = if (connected == null) "电脑未连接 · 暂用单声"
@@ -345,12 +377,13 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         if (sentencePos !in sentences.indices) {
             nextChapter(); return
         }
-        if (computer != null) {
+        if (!computerModel.usesComputer) { computer = null; pendingComputer = null }
+        if (computer != null && computerModel.usesComputer) {
             speakComputer()
             return
         }
         if (!ttsReady) {
-            if (computerClient.enabled) startTicker()
+            if (computerClient.enabled && computerModel.usesComputer) startTicker()
             return
         }
         enqueueAhead()
@@ -372,6 +405,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         nextAudio?.second?.cancel(); nextAudio = null
         runCatching { player?.release() }; player = null
         playerFile?.delete(); playerFile = null
+        playerPrepared = false; playerOrigin = null; playerIsNeural = false
     }
 
     /** One playing sentence and one bounded prefetch. Every callback belongs to one generation. */
@@ -380,7 +414,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
 
     private fun speakComputer() {
         val voice = computer ?: return
-        if (computerJob?.isActive == true || player != null) return
+        if (!computerModel.usesComputer || computerJob?.isActive == true || player != null) return
         val generation = playbackGeneration
         val index = sentencePos
         val range = sentences[index]
@@ -393,13 +427,23 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         scheduleThreePreparation(index, voice, settings.ttsRate, settings.ttsPitch)
         val cached = nextAudio?.takeIf { it.first == index }?.second
         if (cached != null) nextAudio = null
-        TtsBus.update { it.copy(buffering = true) }
+        TtsBus.update { it.copy(buffering = true, actualVoiceLabel = "", actualVoiceDetail = "正在请求电脑音频", threeVoicePlaying = false) }
         publishState()
         startTicker()
         computerJob = scope.launch {
             try {
-                val result = cached?.await() ?: withContext(Dispatchers.IO) {
+                suspend fun request(): ComputerAudio = withContext(Dispatchers.IO) {
                     computerClient.synthesizeAudio(voice, piece, settings.ttsRate, settings.ttsPitch, language, model, contextPair, choice)
+                }
+                // A failed speculative prefetch is not proof that the live connection is gone.
+                // Try the current unit directly once, before falling back to phone TTS.
+                val prefetched = if (cached == null) null else try { cached.await() }
+                    catch (c: CancellationException) { throw c }
+                    catch (_: Exception) { null }
+                val result = prefetched ?: try { request() } catch (failure: ComputerVoiceFailure) {
+                    if (!failure.retryable) throw failure
+                    delay(250)
+                    request()
                 }
                 if (!isActive || generation != playbackGeneration || !started || !wantPlaying) return@launch
                 val file = File.createTempFile("computer-voice-", ".wav", cacheDir)
@@ -407,36 +451,112 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 file.writeBytes(result.bytes)
                 val audio = MediaPlayer()
                 player = audio
+                playerPrepared = false
+                playerOrigin = actualComputerOrigin(result, model)
+                playerIsNeural = result.mode == "neural"
                 audio.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 audio.setDataSource(file.path)
                 audio.setOnPreparedListener {
-                    if (generation == playbackGeneration && started && wantPlaying && player === audio) {
-                        audio.start()
-                        TtsBus.update { it.copy(buffering = false, threeVoicePlaying = result.mode == "neural") }
-                        publishState()
-                        startTicker()
-                        prefetchComputer(index + 1, voice, settings.ttsRate, settings.ttsPitch)
+                    if (generation == playbackGeneration && started && player === audio) {
+                        playerPrepared = true
+                        if (wantPlaying) {
+                            startComputerPlayer(audio, index)
+                            prefetchComputer(index + 1, voice, settings.ttsRate, settings.ttsPitch)
+                        }
                     }
                 }
                 audio.setOnCompletionListener {
-                    if (generation == playbackGeneration && started && wantPlaying && player === audio) {
-                        audio.release(); player = null
+                    if (generation == playbackGeneration && started && player === audio) {
+                        audio.release(); player = null; playerPrepared = false; playerOrigin = null
                         playerFile?.delete(); playerFile = null
-                        saveProgress(sentences.getOrNull(index)?.last?.plus(1))
-                        sentencePos = index + 1
-                        if (!applyPendingVoiceAtBoundary()) speakCurrent()
+                        finishSpokenUnit(index)
+                        if (wantPlaying) {
+                            if (!applyPendingVoiceAtBoundary()) { applyPendingComputer(); speakCurrent() }
+                        } else { publishState(); saveProgress() }
                     }
                 }
                 audio.setOnErrorListener { _, _, _ ->
-                    if (generation == playbackGeneration && player === audio) computerFailed()
+                    if (generation == playbackGeneration && player === audio) computerFailed("media_error")
                     true
                 }
                 audio.prepareAsync()
-            } catch (cancelled: CancellationException) { throw cancelled
-            } catch (_: Exception) {
-                if (generation == playbackGeneration && started && wantPlaying) computerFailed()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (generation == playbackGeneration && started && wantPlaying)
+                    computerFailed((error as? ComputerVoiceFailure)?.code ?: "media_error")
             }
+        }
+    }
+
+    private fun startComputerPlayer(audio: MediaPlayer, index: Int) {
+        val origin = playerOrigin ?: return
+        audio.start()
+        actualSpeechOffset = sentences.getOrNull(index)?.let { range ->
+            range.firstOrNull { !text[it].isWhitespace() } ?: range.first
+        } ?: -1
+        lastComputerFailure = null
+        TtsBus.update { it.copy(buffering = false, threeVoicePlaying = playerIsNeural,
+            actualVoiceLabel = origin.label, actualVoiceDetail = origin.detail, speechOffset = actualSpeechOffset) }
+        publishState()
+        startTicker()
+    }
+
+    /** Current/neighbor page boundaries are real Paginator UTF-16 end offsets. */
+    private fun rememberPageBoundaries(chapter: Int, raw: IntArray): Boolean {
+        if (chapter < 0) return false
+        val clean = raw.asSequence().filter { it > 0 }.distinct().sorted().take(16_384).toList().toIntArray()
+        val prior = pageBoundariesByChapter[chapter]
+        if (prior?.contentEquals(clean) == true) return false
+        if (pageBoundariesByChapter.size >= 5 && chapter !in pageBoundariesByChapter)
+            pageBoundariesByChapter.keys.firstOrNull()?.let { pageBoundariesByChapter.remove(it) }
+        pageBoundariesByChapter[chapter] = clean
+        return true
+    }
+
+    private fun receivePageBoundaries(chapter: Int, raw: IntArray) {
+        if (!rememberPageBoundaries(chapter, raw) || !contentReady || chapter != chapterPos) return
+        // An already started PCM cannot be sliced at guessed timestamps. Finish
+        // the committed unit; new units use the exact new layout boundaries.
+        pendingPageBoundaryUpdate = true
+        val hasSubmittedUnit = player != null || computerJob?.isActive == true ||
+            (wantPlaying && queuedThrough >= sentencePos)
+        if (!hasSubmittedUnit) {
+            val offset = SpeechCursor.offset(sentences, sentencePos, text.length)
+            invalidateQueue()
+            rebuildPageUnits(offset)
+            publishState()
+            if (wantPlaying) speakCurrent()
+        }
+    }
+
+    private fun rebuildPageUnits(offset: Int) {
+        // The already-consumed offset is also a cut: removing an old page break
+        // must never merge it into a previously spoken portion and replay it.
+        val resume = offset.coerceIn(0, text.length).let { i ->
+            if (i in 1 until text.length && Character.isHighSurrogate(text[i-1]) && Character.isLowSurrogate(text[i])) i-1 else i
+        }
+        // Hard resume cut differs from visual page cuts: whitespace coalescing
+        // must not join consumed nonblank chars to an unconsumed blank tail.
+        val hard = baseSentences.flatMap { range ->
+            if (resume > range.first && resume <= range.last)
+                listOf(range.first until resume, resume..range.last).filter { part -> part.any { !text[it].isWhitespace() } }
+            else listOf(range)
+        }
+        sentences = PageSpeechBoundaries.split(text, hard, pageBoundariesByChapter[chapterPos] ?: intArrayOf())
+        sentencePos = SpeechCursor.seek(sentences, resume)
+        queuedThrough = sentencePos - 1
+        pendingPageBoundaryUpdate = false
+        resetPreparation()
+    }
+
+    private fun finishSpokenUnit(index: Int) {
+        val end = sentences.getOrNull(index)?.last?.plus(1) ?: text.length
+        saveProgress(end)
+        sentencePos = index + 1
+        if (pendingPageBoundaryUpdate) {
+            invalidateQueue()
+            rebuildPageUnits(end)
         }
     }
 
@@ -458,7 +578,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
      */
     private fun scheduleThreePreparation(index: Int, voice: ComputerVoice, rate: Float, pitch: Float) {
         val choice = computerThreeChoice
-        if (!wantPlaying || !computerThreeEnabled || !choice.supportedBy(voice)) return
+        if (!wantPlaying || !computerModel.usesComputer || !computerThreeEnabled || !choice.supportedBy(voice)) return
         if (preparationJob?.isActive == true || SystemClock.elapsedRealtime() < nextPreparationAt) return
         val live = sentences.getOrNull(index) ?: return
         val plan = preparationPlan ?: ThreePreparationPlan.start(chapterPos, live.first, text.length, chapters.size)
@@ -529,14 +649,35 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun computerFailed() {
-        computer = null
+    /** Move the already-authenticated route only at a sentence boundary.
+     * The current PCM/player is retained; stale prefetch is discarded.
+     */
+    private fun applyPendingComputer() {
+        val connected = pendingComputer ?: return
         pendingComputer = null
-        nextComputerProbeAt = SystemClock.elapsedRealtime() + 30_000
+        computer = connected
+        nextAudio?.second?.cancel(); nextAudio = null
+        preparationJob?.cancel(); preparationJob = null
+        nextPreparationAt = 0L
+        TtsBus.update { it.copy(computerVoice = true, threeVoiceStatus = if (computerThreeEnabled)
+            "电脑已重新连接 · 继续预热" else "") }
+    }
+
+    private fun computerFailed(reason: String = "connection_failed") {
+        computer = null
+        lastComputerFailure = reason
+        nextComputerProbeAt = SystemClock.elapsedRealtime() + 5_000
         invalidateQueue()
+        if (pendingComputer != null && computerModel.usesComputer) {
+            applyPendingComputer()
+            TtsBus.update { it.copy(buffering = false, threeVoicePlaying = false) }
+            speakCurrent()
+            return
+        }
         TtsBus.update { it.copy(computerVoice = false, buffering = false, threeVoicePlaying = false,
-            threeVoiceStatus = if (computerThreeEnabled) "电脑连接中断 · 暂用单声" else "") }
-        if (ttsReady) speakCurrent() else pauseSpeaking()
+            actualVoiceLabel = "", actualVoiceDetail = phonePlaybackOrigin(computerModel, reason).detail,
+            threeVoiceStatus = if (computerThreeEnabled) "电脑语音中断 · 自动重连" else "") }
+        if (ttsReady) speakCurrent() else if (computerClient.enabled && computerModel.usesComputer) startTicker() else pauseSpeaking()
     }
 
     private fun enqueueAhead() {
@@ -553,7 +694,11 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             }
             phoneLanguage = chapterLanguage
         }
-        val end = minOf(sentences.lastIndex, sentencePos + PREFETCH)
+        // On a known paginated reader submit exactly one unit. On a layout
+        // change we can switch at a verified completion without a queued unit
+        // already speaking beyond the new boundary.
+        val prefetch = if (pageBoundariesByChapter.containsKey(chapterPos)) 0 else PREFETCH
+        val end = minOf(sentences.lastIndex, sentencePos + prefetch)
         while (queuedThrough < end) {
             val index = queuedThrough + 1
             val range = sentences[index]
@@ -568,7 +713,19 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
 
     private fun pauseSpeaking() {
         wantPlaying = false
-        invalidateQueue()
+        val audio = player
+        if (audio != null) {
+            if (playerPrepared) runCatching { if (audio.isPlaying) audio.pause() }
+            // Keep already generated PCM so resume continues its real position.
+            nextAudio?.second?.cancel(); nextAudio = null
+            preparationJob?.cancel(); preparationJob = null
+        } else {
+            val at = actualSpeechOffset.takeIf { it in (sentences.getOrNull(sentencePos) ?: IntRange.EMPTY) }
+            invalidateQueue()
+            // Phone TTS exposes the actual range start, which is the safe
+            // resumable boundary (the engine cannot supply exact sample pause).
+            if (computer == null && at != null) rebuildPageUnits(at)
+        }
         stopTicker()
         TtsBus.update { it.copy(playing = false, buffering = false, threeVoicePlaying = false) }
         updateNotification()
@@ -579,10 +736,17 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         if (!TtsBus.state.value.active) return
         wantPlaying = true
         if (applyPendingVoiceAtBoundary()) return
-        pendingComputer?.let {
-            computer = it; pendingComputer = null
-            TtsBus.update { state -> state.copy(computerVoice = true) }
+        player?.let { audio ->
+            if (playerPrepared) {
+                startComputerPlayer(audio, sentencePos)
+                computer?.let { voice ->
+                    val settings = prefs.load()
+                    prefetchComputer(sentencePos + 1, voice, settings.ttsRate, settings.ttsPitch)
+                }
+            } else TtsBus.update { it.copy(playing = true, buffering = true) }
+            return
         }
+        applyPendingComputer()
         queuedThrough = sentencePos - 1
         TtsBus.update { it.copy(playing = true) }
         speakCurrent()
@@ -592,6 +756,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
 
     private fun jumpSentence(delta: Int) {
         if (!TtsBus.state.value.active) return
+        actualSpeechOffset = -1
         invalidateQueue()
         resetPreparation()
         val target = sentencePos + delta
@@ -658,6 +823,9 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         pendingComputer = null
         voiceRefreshPending = false
         computer = null
+        pageBoundariesByChapter.clear(); baseSentences = emptyList(); pendingPageBoundaryUpdate = false
+        actualSpeechOffset = -1; lastComputerFailure = null
+        lastComputerNetwork = ""; networkProbeWanted = false
         computerProbeJob?.cancel(); computerProbeJob = null
         bookJob?.cancel(); bookJob = null
         chapterJob?.cancel(); chapterJob = null
@@ -685,34 +853,43 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 val idx = parseId(utteranceId) ?: return@launch
                 if (!started || !wantPlaying) return@launch
                 sentencePos = idx
+                actualSpeechOffset = sentences.getOrNull(idx)?.first ?: -1
+                val origin = phonePlaybackOrigin(computerModel, lastComputerFailure)
+                TtsBus.update { it.copy(computerVoice = false, threeVoicePlaying = false,
+                    actualVoiceLabel = origin.label, actualVoiceDetail = origin.detail, speechOffset = actualSpeechOffset) }
                 publishState()
+            }
+        }
+
+        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+            scope.launch {
+                val idx = parseId(utteranceId) ?: return@launch
+                if (!started || !wantPlaying || idx != sentencePos || computer != null) return@launch
+                val range = sentences.getOrNull(idx) ?: return@launch
+                val offset = (range.first + start).coerceIn(range.first, range.last)
+                if (offset >= actualSpeechOffset) {
+                    actualSpeechOffset = offset
+                    TtsBus.update { it.copy(speechOffset = offset, chapterProgress = progressOf()) }
+                }
             }
         }
 
         override fun onDone(utteranceId: String?) {
             scope.launch {
                 val idx = parseId(utteranceId) ?: return@launch
-                if (!started || !wantPlaying) return@launch
-                if (idx < sentencePos) return@launch
-                saveProgress(sentences.getOrNull(idx)?.last?.plus(1))
-                val nextIdx = idx + 1
-                if (nextIdx < sentences.size) {
-                    sentencePos = nextIdx
+                if (!started || !wantPlaying || idx < sentencePos) return@launch
+                finishSpokenUnit(idx)
+                if (sentencePos < sentences.size) {
                     if (applyPendingVoiceAtBoundary()) return@launch
-                    val connected = pendingComputer
-                    if (connected != null) {
-                        pendingComputer = null
-                        computer = connected
+                    if (pendingComputer != null && computerModel.usesComputer) {
                         invalidateQueue()
-                        TtsBus.update { it.copy(computerVoice = true, threeVoiceStatus = if (computerThreeEnabled)
-                            "电脑已恢复连接 · 已缓存片段可使用" else "") }
+                        applyPendingComputer()
                         speakCurrent()
                     } else {
                         enqueueAhead()
                         publishState()
                     }
                 } else {
-                    sentencePos = nextIdx // Record the end even if sleep stops here.
                     nextChapter()
                 }
             }
@@ -741,6 +918,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 totalChapters = chapters.size,
                 sentenceStart = range?.first ?: -1,
                 sentenceEnd = range?.last ?: -1,
+                speechOffset = actualSpeechOffset,
                 chapterProgress = progressOf()
             )
         }
@@ -750,7 +928,9 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
 
     private fun progressOf(): Float {
         if (text.isEmpty()) { return 0f }
-        return (SpeechCursor.offset(sentences, sentencePos, text.length).toFloat() / text.length).coerceIn(0f, 1f)
+        val range = sentences.getOrNull(sentencePos)
+        val offset = if (range != null && actualSpeechOffset in range) actualSpeechOffset else SpeechCursor.offset(sentences, sentencePos, text.length)
+        return (offset.toFloat() / text.length).coerceIn(0f, 1f)
     }
 
     // ==================== 定时关闭 ====================
@@ -787,27 +967,42 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             while (isActive) {
                 delay(3000)
                 saveProgress()
-                computer?.let { connected ->
+                var networkChanged = false
+                if (computerClient.enabled && computerModel.usesComputer) {
+                    val network = withContext(Dispatchers.IO) { computerClient.networkFingerprint() }
+                    networkChanged = lastComputerNetwork.isNotEmpty() && network != lastComputerNetwork
+                    if (networkChanged) {
+                        // Existing audible PCM keeps playing. A stale pending route must not
+                        // be applied after a new Wi-Fi/hotspot/VPN transition.
+                        pendingComputer = null
+                        nextComputerProbeAt = 0L
+                        networkProbeWanted = true
+                    }
+                    lastComputerNetwork = network
+                } else { lastComputerNetwork = ""; networkProbeWanted = false }
+                if (!networkChanged) computer?.let { connected ->
                     val settings = prefs.load()
                     scheduleThreePreparation(sentencePos, connected, settings.ttsRate, settings.ttsPitch)
                 }
-                if (computer == null && pendingComputer == null && computerClient.enabled && wantPlaying && contentReady &&
+                if ((computer == null || networkProbeWanted) && pendingComputer == null && computerClient.enabled && computerModel.usesComputer && wantPlaying && contentReady &&
                     computerProbeJob?.isActive != true && SystemClock.elapsedRealtime() >= nextComputerProbeAt) {
                     val generation = requestGeneration
-                    nextComputerProbeAt = SystemClock.elapsedRealtime() + 30_000
+                    nextComputerProbeAt = SystemClock.elapsedRealtime() + 15_000
                     computerProbeJob = scope.launch {
                         val connected = withContext(Dispatchers.IO) { computerClient.connect() }
-                        if (connected != null && isActive && generation == requestGeneration && started && wantPlaying && computer == null) {
-                            // Let the active phone utterance finish first. Never restart the
-                            // same sentence simply because the LAN came back online.
-                            pendingComputer = connected
-                            if (!ttsReady) {
-                                computer = connected
-                                pendingComputer = null
-                                invalidateQueue()
-                                TtsBus.update { it.copy(computerVoice = true) }
-                                speakCurrent()
-                            }
+                        if (connected != null && isActive && generation == requestGeneration && started && wantPlaying && computerClient.enabled && computerModel.usesComputer) {
+                            networkProbeWanted = false
+                            val previous = computer
+                            if (previous == null || previous.host != connected.host || previous.port != connected.port) {
+                                // Let the active phone or PC utterance finish first. Never
+                                // restart a sentence merely because its LAN address changed.
+                                pendingComputer = connected
+                                if (player == null && computerJob?.isActive != true && (!ttsReady || queuedThrough < sentencePos)) {
+                                    invalidateQueue()
+                                    applyPendingComputer()
+                                    speakCurrent()
+                                }
+                            } else computer = connected
                         }
                     }
                 }
@@ -837,7 +1032,9 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     private fun saveProgress(readEnd: Int? = null) {
         if (!contentReady || bookId <= 0L || chapters.isEmpty()) return
         val idx = chapterPos
-        val off = SpeechCursor.offset(sentences, sentencePos, text.length)
+        val range = sentences.getOrNull(sentencePos)
+        val off = (readEnd ?: if (range != null && actualSpeechOffset in range) actualSpeechOffset
+            else SpeechCursor.offset(sentences, sentencePos, text.length)).coerceIn(0, text.length)
         val ch = chapters[idx]
         // 整本书进度：已完成章节字数 + 当前章内偏移
         val progress = bookProgress.fraction(idx, off)
@@ -979,6 +1176,8 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
 
         const val EXTRA_BOOK = "book_id"
         const val EXTRA_CHAPTER = "chapter_index"
+        const val EXTRA_PAGE_BOUNDARIES = "page_boundaries"
+        const val ACTION_PAGE_BOUNDARIES = "com.inkreader.tts.PAGE_BOUNDARIES"
         const val EXTRA_OFFSET = "offset"
         const val EXTRA_RATE = "rate"
         const val EXTRA_PITCH = "pitch"
@@ -988,13 +1187,15 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         private const val NOTIF_ID = 20261008
         private const val PREFETCH = 2
 
-        fun startReading(context: Context, bookId: Long, chapterIndex: Int, offset: Int, sleep: SleepMode) {
+        fun startReading(context: Context, bookId: Long, chapterIndex: Int, offset: Int, sleep: SleepMode,
+                         pageBoundaries: IntArray = intArrayOf()) {
             val i = Intent(context, TtsService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_BOOK, bookId)
                 putExtra(EXTRA_CHAPTER, chapterIndex)
                 putExtra(EXTRA_OFFSET, offset)
                 putExtra(EXTRA_SLEEP, sleep.name)
+                if (pageBoundaries.isNotEmpty()) putExtra(EXTRA_PAGE_BOUNDARIES, pageBoundaries)
             }
             startServiceCompat(context, i)
         }

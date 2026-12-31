@@ -551,7 +551,7 @@ fun InkRoot(container: AppContainer = InkApp.instance.container) {
                     listening = false
                     if (current is Dest.Reader && current.bookId == ttsState.bookId) followRequest++
                     else openDuringLibraryTask(Dest.Reader(ttsState.bookId, ttsState.chapterIndex,
-                        ttsState.sentenceStart.coerceAtLeast(0)), ttsState.bookId)
+                        (ttsState.speechOffset.takeIf { it >= 0 } ?: ttsState.sentenceStart).coerceAtLeast(0)), ttsState.bookId)
                 }
             }
         }

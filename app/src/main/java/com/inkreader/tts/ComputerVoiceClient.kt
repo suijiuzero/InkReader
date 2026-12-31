@@ -2,13 +2,9 @@ package com.inkreader.tts
 
 import android.content.Context
 import org.json.JSONObject
-import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.HttpURLConnection
-import java.net.InetAddress
-import java.net.NetworkInterface
 import java.net.URL
-import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
 
 /** Only numeric private IPv4 addresses are accepted; redirects and Internet endpoints are forbidden. */
 object VoiceAddress {
@@ -31,7 +27,8 @@ data class ComputerVoice(val host: String, val id: String, val key: String,
                          val supportsThreeStatus: Boolean = false,
                          val voiceProfileVersion: Int = 0,
                          val voiceProfiles: Map<ThreeEngine, VoiceProfile> = emptyMap(),
-                         val voiceProfilesReady: Boolean? = null)
+                         val voiceProfilesReady: Boolean? = null,
+                         val networkDiscoveryVersion: Int = 0)
 
 /** Older companion servers omit the header; explicit modern source values must match the catalog. */
 internal fun previewSourceMatches(previewKind: String, sourceHeader: String?): Boolean = when (sourceHeader) {
@@ -41,7 +38,11 @@ internal fun previewSourceMatches(previewKind: String, sourceHeader: String?): B
     else -> false
 }
 
-data class ComputerAudio(val bytes: ByteArray, val mode: String? = null)
+data class ComputerAudio(val bytes: ByteArray, val mode: String? = null, val status: String? = null, val source: String? = null)
+
+internal class ComputerVoiceFailure(val code: String, val retryable: Boolean, cause: Throwable? = null) :
+    java.io.IOException(code, cause)
+
 data class VoicePreviewResult(val audio: ByteArray? = null, val status: String = "unavailable", val retryAfterMs: Long = 0L)
 internal data class ThreePreparationResult(val status: String, val retryAfterMs: Long = 0) {
     val ready get() = status == "ready"
@@ -49,6 +50,7 @@ internal data class ThreePreparationResult(val status: String, val retryAfterMs:
 }
 
 class ComputerVoiceClient(context: Context) {
+    private val lan = VoiceLanDiscovery(context)
     private val prefs = context.applicationContext.getSharedPreferences("computer_voice", Context.MODE_PRIVATE)
     var enabled: Boolean
         get() = prefs.getBoolean("enabled", false)
@@ -83,47 +85,122 @@ class ComputerVoiceClient(context: Context) {
             .putString("three_voice_selections", selectionsJson(savedChoice.voiceSelections).toString()).apply()
     }
 
-    /** Blocking LAN operations: call on Dispatchers.IO. No text is sent during discovery or pairing. */
+    /** Blocking LAN operations: call on Dispatchers.IO. No text or secret in discovery probes. */
+    val savedAddress: String get() = prefs.getString("host", "").orEmpty()
+    fun networkFingerprint(): String = lan.snapshot().fingerprint
+
+    private fun tryEndpoint(endpoint: VoiceEndpoint, key: String, expectedId: String?, state: VoiceLanState,
+                            allowLegacy: Boolean, requireProof: Boolean): ComputerVoice? {
+        val candidate = when (val located = lan.locate(endpoint, key, expectedId, state)) {
+            is LocateResult.Verified -> located.endpoint
+            // Legacy compatibility only for an explicitly entered/current saved address
+            // or a nonce-bound UDP reply belonging to the expected pair.
+            LocateResult.Legacy -> if (allowLegacy && !requireProof && !endpoint.modern) endpoint else return null
+            LocateResult.Rejected -> return null
+        }
+        val exactId = expectedId ?: candidate.id
+        return runCatching { health(candidate.host, candidate.port, key, exactId, state) }.getOrNull()
+    }
+
     fun pair(code: String, manualHost: String = ""): ComputerVoice {
         val key = code.replace(" ", "").trim().uppercase(java.util.Locale.ROOT)
-        require(key.matches(Regex("[A-F0-9]{16}"))) { "请输入电脑页面上的 16 位配对码" }
+        require(key.matches(Regex("[A-F0-9]{16}"))) { "请输入电脑网页上的 16 位配对码" }
+        val state = lan.snapshot()
         val candidates = if (manualHost.isNotBlank()) {
-            require(VoiceAddress.valid(manualHost.trim())) { "请输入电脑的局域网 IPv4 地址" }
-            val trimmed = manualHost.trim()
-            listOf(37262, 18762, 28762, 8762).map { Triple(trimmed, it, "") }
-        } else discover(null)
-        for ((host, port, id) in candidates) {
-            val result = runCatching { health(host, port, key, id) }.getOrNull() ?: continue
+            require(VoiceAddress.valid(manualHost.trim())) { "请输入有效的局域网 IPv4 地址" }
+            VOICE_PORTS.map { VoiceEndpoint(manualHost.trim(), it) }
+        } else lan.discover(null, state)
+        fun finish(result: ComputerVoice): ComputerVoice {
+            check(lan.snapshot().fingerprint == state.fingerprint) { "网络已切换，请重试" }
             synchronized(CATALOG_LOCK) {
                 val changedPair = prefs.getString("id", null) != result.id || prefs.getString("key", null) != key
                 prefs.edit().putString("host", result.host).putInt("port", result.port).putString("id", result.id)
                     .putString("key", key).putBoolean("enabled", true).apply {
-                        if (changedPair) remove("three_voice_profiles")
+                        if (changedPair) { remove("three_voice_profiles"); remove("discovery_version") }
                     }.apply()
-                acceptHealth(result)
+                acceptHealth(result, updateAddress = true)
             }
             return result
         }
-        error("未连接到电脑，请检查服务、配对码和同一 Wi-Fi；也可填写电脑 IP")
+        for (endpoint in candidates) {
+            val result = tryEndpoint(endpoint, key, endpoint.id.takeIf { it.isNotEmpty() }, state,
+                allowLegacy = true, requireProof = false) ?: continue
+            return finish(result)
+        }
+        if (manualHost.isBlank()) {
+            val located = lan.locateFallback(key, null, state, "", VOICE_PORTS.first())
+            located?.let { ep -> runCatching { health(ep.host, ep.port, key, ep.id, state) }.getOrNull()?.let { return finish(it) } }
+        }
+        error("未连接到电脑。请确认同一可互通的局域网、热点客户端可访问手机、VPN 允许局域网；也可填写电脑 WLAN IPv4 地址")
     }
 
     fun connect(): ComputerVoice? {
         if (!enabled) return null
-        val key = prefs.getString("key", "").orEmpty()
-        val id = prefs.getString("id", "").orEmpty()
-        if (key.isEmpty() || id.isEmpty()) return null
-        val savedHost = prefs.getString("host", "").orEmpty()
-        val savedPort = prefs.getInt("port", 37262).takeIf { it in 1..65535 } ?: 37262
-        runCatching { health(savedHost, savedPort, key, id) }.getOrNull()?.let { return acceptHealth(it) }
-        for ((host, port, foundId) in discover(id)) {
-            val result = runCatching { health(host, port, key, foundId) }.getOrNull() ?: continue
-            return acceptHealth(result, updateAddress = true)
-        }
-        return null
+        if (!DISCOVERY_LOCK.tryLock()) return null // A concurrent UI/service probe is already running.
+        try {
+            val key = prefs.getString("key", "").orEmpty()
+            val id = prefs.getString("id", "").orEmpty()
+            if (!key.matches(Regex("[A-F0-9]{16}")) || !id.matches(Regex("[a-f0-9]{32}"))) return null
+            val state = lan.snapshot()
+            val savedHost = savedAddress
+            val savedPort = prefs.getInt("port", 37262).takeIf { it in 1..65535 } ?: 37262
+            val requireProof = prefs.getInt("discovery_version", 0) >= 2
+            fun finish(voice: ComputerVoice): ComputerVoice? {
+                // Do not cache a stale route that completed just after a network switch.
+                if (lan.snapshot().fingerprint != state.fingerprint) return null
+                return acceptHealth(voice, updateAddress = true)
+            }
+            val previousNet = prefs.getString("discovery_network", null)
+            if (VoiceAddress.valid(savedHost) && state.currentHost(savedHost)) {
+                val saved = VoiceEndpoint(savedHost, savedPort, id, requireProof)
+                // A legacy server's previous address is tried only on its established LAN;
+                // after migration use fresh nonce/ID discovery rather than attaching to an old IP.
+                tryEndpoint(saved, key, id, state,
+                    allowLegacy = previousNet == null || previousNet == state.fingerprint,
+                    requireProof = requireProof)?.let { return finish(it) }
+            }
+            for (endpoint in lan.discover(id, state)) {
+                val result = tryEndpoint(endpoint, key, id, state, allowLegacy = true, requireProof = requireProof) ?: continue
+                return finish(result)
+            }
+            // Hotspots and some VPN/firewall setups block UDP; a bounded private-subnet
+            // unauthenticated challenge discovers modern peer without sending its code.
+            val now = android.os.SystemClock.elapsedRealtime()
+            val scanKey = "$id/${state.fingerprint}"
+            if (lastFallbackKey != scanKey || now - lastFallbackAt >= 90_000L) {
+                lastFallbackKey = scanKey
+                lastFallbackAt = now
+                lan.locateFallback(key, id, state, savedHost, savedPort)?.let { ep ->
+                    runCatching { health(ep.host, ep.port, key, id, state) }.getOrNull()?.let { return finish(it) }
+                }
+            }
+            return null
+        } finally { DISCOVERY_LOCK.unlock() }
     }
 
-    private fun health(host: String, port: Int, key: String, expectedId: String): ComputerVoice {
-        val connection = connection(host, port, "/v1/health", key)
+    /** User-entered replacement address, preserving secret, server id, and voice selections. */
+    fun reconnectAddress(host: String): ComputerVoice {
+        require(VoiceAddress.valid(host.trim())) { "请输入有效的电脑局域网 IPv4 地址" }
+        check(enabled && paired) { "请先启用已经配对的电脑语音" }
+        check(DISCOVERY_LOCK.tryLock()) { "正在自动连接，请稍后重试" }
+        try {
+            val key = prefs.getString("key", "").orEmpty()
+            val id = prefs.getString("id", "").orEmpty()
+            val requireProof = prefs.getInt("discovery_version", 0) >= 2
+            val state = lan.snapshot()
+            val ports = (listOf(prefs.getInt("port", 37262)) + VOICE_PORTS).filter { it in 1..65535 }.distinct()
+            for (port in ports) {
+                val voice = tryEndpoint(VoiceEndpoint(host.trim(), port, id, requireProof), key, id, state,
+                    allowLegacy = true, requireProof = requireProof) ?: continue
+                check(lan.snapshot().fingerprint == state.fingerprint) { "网络已切换，请重试" }
+                return acceptHealth(voice, updateAddress = true) ?: error("配对状态已改变，请重试")
+            }
+            error("此地址未通过原电脑身份验证，配对和音色设置保持不变")
+        } finally { DISCOVERY_LOCK.unlock() }
+    }
+
+    private fun health(host: String, port: Int, key: String, expectedId: String, state: VoiceLanState): ComputerVoice {
+        val connection = connection(host, port, "/v1/health", key, state)
         try {
             connection.readTimeout = 1500
             check(connection.responseCode == 200)
@@ -150,7 +227,7 @@ class ComputerVoiceClient(context: Context) {
             val profiles = if (profileVersion >= 1 && profileObject != null) parseProfiles(profileObject) else emptyMap()
             return ComputerVoice(host, id, key, languages, models, port, three,
                 choices("threeVoiceNarrators"), choices("threeVoiceCasts"), body.optBoolean("threeVoiceStatus", false),
-                profileVersion, profiles, profilesReady)
+                profileVersion, profiles, profilesReady, body.optInt("networkDiscoveryVersion", 0))
         } finally { connection.disconnect() }
     }
 
@@ -163,6 +240,8 @@ class ComputerVoiceClient(context: Context) {
                 return@synchronized null
             val editor = prefs.edit()
             if (updateAddress) editor.putString("host", voice.host).putInt("port", voice.port)
+                .putString("discovery_network", lan.snapshot().fingerprint)
+            editor.putInt("discovery_version", maxOf(prefs.getInt("discovery_version", 0), voice.networkDiscoveryVersion))
             if (voice.voiceProfileVersion >= 1 && (voice.voiceProfiles.isNotEmpty() || voice.voiceProfilesReady == true)) {
                 // Empty while initializing is not a completed invalidation. Store
                 // only sanitized catalog data; no pairing secret enters this JSON.
@@ -183,6 +262,7 @@ class ComputerVoiceClient(context: Context) {
     internal fun synthesizeAudio(voice: ComputerVoice, text: String, rate: Float, pitch: Float,
                                  language: String, model: ComputerVoiceModel,
                                  contextPair: Pair<String,String>?, choice: ThreeVoiceChoice): ComputerAudio {
+        require(model.usesComputer) { "手机系统 TTS 不请求电脑合成" }
         require(text.isNotBlank() && text.length <= 1200)
         require(language in setOf("zh-CN", "en-US", "ja-JP"))
         check(model.wireName in voice.models) { "电脑尚未提供${model.title}模型，请检查音色或更新电脑语音服务" }
@@ -196,12 +276,30 @@ class ComputerVoiceClient(context: Context) {
             val body = requestBody(voice, text, rate, pitch, language, model, contextPair, choice, readyOnly = true)
             connection.setFixedLengthStreamingMode(body.size)
             connection.outputStream.use { it.write(body) }
-            check(connection.responseCode == 200) { "电脑语音暂不可用" }
+            val response = connection.responseCode
+            if (response != 200) {
+                val known = runCatching {
+                    connection.errorStream?.use { stream ->
+                        JSONObject(stream.readNBytesCompat(2048).toString(Charsets.UTF_8)).optString("code")
+                    }
+                }.getOrNull()
+                val code = known?.takeIf { it in setOf("sapi_busy", "sapi_speak_failed", "sapi_output_failed",
+                    "sapi_read_failed", "sapi_worker_timeout", "sapi_worker_protocol", "cloud_unavailable", "invalid_audio") }
+                    ?: when (response) { 403 -> "pairing_rejected"; 400 -> "sentence_rejected"; 503 -> "pc_unavailable"; else -> "http_error" }
+                throw ComputerVoiceFailure(code, response == 503 && code != "cloud_unavailable" && code != "sapi_worker_timeout")
+            }
             val audio = connection.inputStream.use { it.readNBytesCompat(12_000_000) }
-            check(audio.size > 44 && audio.copyOfRange(0, 4).contentEquals("RIFF".toByteArray()) &&
-                audio.copyOfRange(8, 12).contentEquals("WAVE".toByteArray()))
-            return ComputerAudio(audio, connection.getHeaderField("X-InkReader-Voice-Mode"))
-        } finally { connection.disconnect() }
+            if (!(audio.size > 44 && audio.copyOfRange(0, 4).contentEquals("RIFF".toByteArray()) &&
+                audio.copyOfRange(8, 12).contentEquals("WAVE".toByteArray())))
+                throw ComputerVoiceFailure("invalid_audio", true)
+            return ComputerAudio(audio,
+                connection.getHeaderField("X-InkReader-Voice-Mode")?.takeIf { it in setOf("system","fallback","neural") },
+                connection.getHeaderField("X-InkReader-Voice-Status")?.takeIf { it in setOf("ready","queued","running","deferred","unavailable","ineligible") },
+                connection.getHeaderField("X-InkReader-Voice-Source")?.takeIf { it in COMPUTER_AUDIO_SOURCES })
+        } catch (e: ComputerVoiceFailure) { throw e }
+        catch (e: java.net.SocketTimeoutException) { throw ComputerVoiceFailure("timeout", false, e) }
+        catch (e: java.io.IOException) { throw ComputerVoiceFailure("connection_failed", false, e) }
+        finally { connection.disconnect() }
     }
 
     /** Schedule bounded local preparation; this endpoint does not return audio or wait for inference. */
@@ -211,7 +309,7 @@ class ComputerVoiceClient(context: Context) {
 
     internal fun prepareThreeState(voice: ComputerVoice, text: String, rate: Float, pitch: Float, language: String,
                                    model: ComputerVoiceModel, contextPair: Pair<String,String>, choice: ThreeVoiceChoice): ThreePreparationResult {
-        if (!choice.needsPreparation || !choice.supportedBy(voice) || language != "zh-CN" ||
+        if (!model.usesComputer || !choice.needsPreparation || !choice.supportedBy(voice) || language != "zh-CN" ||
             text.isBlank() || text.length > 1200 || model.wireName !in voice.models) return ThreePreparationResult("ineligible")
         val connection = connection(voice.host, voice.port, "/v1/prepare-three", voice.key)
         return try {
@@ -347,48 +445,15 @@ class ComputerVoiceClient(context: Context) {
         }
     }
 
-    private fun connection(host: String, port: Int, path: String, key: String): HttpURLConnection {
+    private fun connection(host: String, port: Int, path: String, key: String,
+                           state: VoiceLanState = lan.snapshot()): HttpURLConnection {
         require(VoiceAddress.valid(host))
         require(port in 1..65535)
-        return (URL("http://$host:$port$path").openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
-            instanceFollowRedirects = false
+        return lan.open(URL("http://$host:$port$path"), state).apply {
             connectTimeout = 1200
             readTimeout = 1500
             setRequestProperty("Authorization", "Bearer $key")
         }
-    }
-
-    private fun discover(expectedId: String?): List<Triple<String, Int, String>> {
-        val found = linkedMapOf<String, Pair<Int, String>>()
-        val nonce = UUID.randomUUID().toString().replace("-", "")
-        val payload = JSONObject().put("service", MARKER).put("nonce", nonce).toString().toByteArray()
-        runCatching {
-            DatagramSocket().use { socket ->
-                socket.broadcast = true
-                socket.soTimeout = 250
-                val addresses = mutableSetOf("255.255.255.255")
-                NetworkInterface.getNetworkInterfaces()?.toList()?.filter { it.isUp && !it.isLoopback }?.forEach { network ->
-                    network.interfaceAddresses.mapNotNullTo(addresses) { it.broadcast?.hostAddress }
-                }
-                addresses.forEach { host -> runCatching { socket.send(DatagramPacket(payload, payload.size, InetAddress.getByName(host), 37261)) } }
-                val deadline = android.os.SystemClock.elapsedRealtime() + 1600
-                while (android.os.SystemClock.elapsedRealtime() < deadline) {
-                    runCatching {
-                        val packet = DatagramPacket(ByteArray(2048), 2048)
-                        socket.receive(packet)
-                        val host = packet.address.hostAddress ?: return@runCatching
-                        val body = JSONObject(String(packet.data, 0, packet.length, Charsets.UTF_8))
-                        val id = body.getString("id")
-                        val port = body.optInt("port")
-                        if (VoiceAddress.valid(host) && body.optString("service") == MARKER && body.optString("nonce") == nonce &&
-                            port in 1..65535 && id.matches(Regex("[a-f0-9]{32}")) && (expectedId == null || id == expectedId)) {
-                            found[host] = port to id
-                        }
-                    }
-                }
-            }
-        }
-        return found.map { (host, pair) -> Triple(host, pair.first, pair.second) }
     }
 
     private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
@@ -404,7 +469,10 @@ class ComputerVoiceClient(context: Context) {
     }
 
     companion object {
-        private const val MARKER = "INKREADER_VOICE_V1"
+        private const val MARKER = VOICE_MARKER
+        private val DISCOVERY_LOCK = ReentrantLock()
+        private var lastFallbackKey = ""
+        private var lastFallbackAt = 0L
         private val CATALOG_LOCK = Any()
     }
 }

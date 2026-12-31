@@ -2,6 +2,9 @@ package com.inkreader.ui.reader
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +40,8 @@ import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -44,6 +49,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 @Composable
 fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
@@ -59,7 +65,7 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     var paired by remember { mutableStateOf(client.paired) }
     var enabled by remember { mutableStateOf(client.enabled) }
     var code by remember { mutableStateOf("") }
-    var host by remember { mutableStateOf("") }
+    var host by remember { mutableStateOf(client.savedAddress) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(client.model) }
@@ -72,11 +78,22 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     var timbreDetails by remember { mutableStateOf<Pair<ThreeEngine, Boolean>?>(null) }
     var directoryRequest by remember { mutableIntStateOf(0) }
     var capabilityGeneration by remember { mutableIntStateOf(0) }
+    // AP/SSID switch, hotspot interface/IP migration or VPN transition: refresh the
+    // existing pair without asking for a code again. No background work when disabled.
+    LaunchedEffect(paired, enabled, model) {
+        var network = ""
+        while (paired && enabled && model.usesComputer) {
+            val latest = withContext(Dispatchers.IO) { client.networkFingerprint() }
+            if (network.isNotEmpty() && latest != network) directoryRequest++
+            network = latest
+            delay(2_000L)
+        }
+    }
     // Reopening a details pane, a retry, or a live playback reconnect obtains a fresh authenticated health response.
     // Old health capability is only retained during the probe, never treated as the outcome of a failed refresh.
-    LaunchedEffect(paired, enabled, timbreDetails, directoryRequest, playback.computerVoice) {
+    LaunchedEffect(paired, enabled, model, timbreDetails, directoryRequest, playback.computerVoice) {
         val generation = ++capabilityGeneration
-        if (!paired || !enabled) {
+        if (!paired || !enabled || !model.usesComputer) {
             capabilities = null
             checkingCapability = false
         } else {
@@ -84,7 +101,7 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
             val engine = timbreDetails?.first
             try {
                 while (true) {
-                    val latest = withTimeoutOrNull(8_000L) {
+                    val latest = withTimeoutOrNull(10_000L) {
                         withContext(Dispatchers.IO) {
                             try { client.connect() }
                             catch (cancelled: CancellationException) { throw cancelled }
@@ -94,8 +111,17 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                     coroutineContext.ensureActive()
                     if (generation != capabilityGeneration) break
                     capabilities = latest
-                    if (!shouldPollVoiceDirectory(engine, latest)) break
-                    delay(2_000L)
+                    if (latest == null) {
+                        // Keep retrying a disconnected but existing pair while settings are
+                        // open. Between attempts the user can still use the retry/address UI.
+                        checkingCapability = false
+                        delay(8_000L)
+                        if (generation != capabilityGeneration) break
+                        checkingCapability = true
+                    } else {
+                        if (!shouldPollVoiceDirectory(engine, latest)) break
+                        delay(2_000L)
+                    }
                 }
             } finally {
                 if (generation == capabilityGeneration) checkingCapability = false
@@ -103,23 +129,81 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
         }
     }
     var showModels by remember { mutableStateOf(false) }
+    var previewJob by remember { mutableStateOf<Job?>(null) }
+    var previewTts by remember { mutableStateOf<TextToSpeech?>(null) }
     var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var previewFile by remember { mutableStateOf<File?>(null) }
     fun releasePreview() {
+        runCatching { previewTts?.stop() }; runCatching { previewTts?.shutdown() }; previewTts = null
         runCatching { previewPlayer?.release() }; previewPlayer = null
         previewFile?.delete(); previewFile = null
     }
     fun startPreview() {
         if (TtsBus.state.value.playing) { message = "请先暂停听书，再试听"; return }
         if (busy) return
-        scope.launch {
+        previewJob = scope.launch {
             busy = true
             message = "正在准备试听…"
             val chosen = model
+            if (!chosen.usesComputer) {
+                try {
+                    releasePreview()
+                    val ready = CompletableDeferred<Int>()
+                    val phone = TextToSpeech(context.applicationContext) { ready.complete(it) }
+                    previewTts = phone
+                    check(withTimeoutOrNull(8_000L) { ready.await() } == TextToSpeech.SUCCESS) {
+                        "手机系统 TTS 初始化失败，请检查系统语音引擎"
+                    }
+                    phone.setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    val locale = if (previewLanguage == "ja-JP") Locale.JAPAN else Locale.SIMPLIFIED_CHINESE
+                    check(phone.setLanguage(locale) >= TextToSpeech.LANG_AVAILABLE) {
+                        "手机未安装所需语言语音，请在系统语音设置中下载"
+                    }
+                    check(phone.setSpeechRate(1f) == TextToSpeech.SUCCESS &&
+                        phone.setPitch(1f) == TextToSpeech.SUCCESS) { "手机语音设置失败" }
+                    val finished = CompletableDeferred<Boolean>()
+                    val spoken = CompletableDeferred<Unit>()
+                    val sample = if (previewLanguage == "ja-JP")
+                        "こんにちは。これは墨閲のスマートフォンの音声です。"
+                    else "你好，这里是墨阅的手机系统语音试听。"
+                    val id = "inkreader-phone-preview"
+                    phone.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            if (utteranceId == id) spoken.complete(Unit)
+                        }
+                        override fun onDone(utteranceId: String?) {
+                            if (utteranceId == id) finished.complete(true)
+                        }
+                        @Deprecated("Deprecated in Android")
+                        override fun onError(utteranceId: String?) {
+                            if (utteranceId == id) finished.complete(false)
+                        }
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                            if (utteranceId == id) finished.complete(false)
+                        }
+                    })
+                    check(!TtsBus.state.value.playing) { "请先暂停听书，再试听语音" }
+                    check(phone.speak(sample, TextToSpeech.QUEUE_FLUSH, Bundle(), id) == TextToSpeech.SUCCESS) {
+                        "手机系统 TTS 无法播放"
+                    }
+                    val began = withTimeoutOrNull(5_000L) { spoken.await() }
+                    check(began != null) { "手机系统 TTS 未开始播放" }
+                    message = "正在试听手机系统 TTS"
+                    check(withTimeoutOrNull(25_000L) { finished.await() } == true) {
+                        "手机系统 TTS 播放失败"
+                    }
+                    message = "试听完成 · 手机系统 TTS"
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { message = error.message ?: "手机系统 TTS 试听失败" }
+                finally { releasePreview(); busy = false }
+                return@launch
+            }
             val voiceChoice = choice
             val useThree = threeVoice
             val japanese = chosen == ComputerVoiceModel.NANAMI || (chosen == ComputerVoiceModel.AUTO && previewLanguage == "ja-JP")
-            var name = if (chosen == ComputerVoiceModel.AUTO) "自动" else chosen.title
+            var name = "电脑语音"
             try {
                 val bytes = withContext(Dispatchers.IO) {
                     val voice = client.connect() ?: error("电脑未连接，请开启电脑语音服务并检查同一 Wi-Fi")
@@ -140,13 +224,15 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                     }
                     val audio = client.synthesizeAudio(voice, sample, 1f, 1f,
                         if (japanese) "ja-JP" else "zh-CN", chosen, if (allowThree) "" to "" else null, voiceChoice)
-                    if (allowThree) name = when (audio.mode) {
+                    name = when (audio.mode) {
                         "neural" -> "已选多人声"
-                        "fallback", "system" -> "单声（多人声尚未就绪）"
+                        "fallback" -> "电脑单声回退（多人声尚未就绪）"
+                        "system" -> if (allowThree) "电脑单声（多人声尚未就绪）" else "电脑基础朗读"
                         else -> "电脑语音（旧服务未报告实际声线）"
                     }
                     audio.bytes
                 }
+                check(!TtsBus.state.value.playing) { "请先暂停听书，再试听语音" }
                 releasePreview()
                 val file = File.createTempFile("computer-preview-", ".wav", context.cacheDir)
                 previewFile = file
@@ -164,7 +250,15 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
             } catch (error: Exception) { releasePreview(); busy = false; message = error.message ?: "试听失败" }
         }
     }
-    DisposableEffect(Unit) { onDispose { releasePreview() } }
+    LaunchedEffect(playback.playing) {
+        if (playback.playing && (previewJob?.isActive == true || previewPlayer != null || previewTts != null)) {
+            previewJob?.cancel()
+            releasePreview()
+            busy = false
+            message = "听书继续播放，已停止试听"
+        }
+    }
+    DisposableEffect(Unit) { onDispose { previewJob?.cancel(); releasePreview() } }
     fun selectChoice(value: ThreeVoiceChoice) {
         if (choice == value) return
         choice = value
@@ -194,6 +288,7 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     val connectionLabel = when {
         !paired -> "尚未配对"
         !enabled -> "已关闭自动连接"
+        !model.usesComputer -> "配对已保留 · 手机朗读模式"
         checkingCapability -> "正在连接…"
         voice != null -> "已连接"
         else -> "电脑未在线"
@@ -235,10 +330,11 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text("多人声朗读", style = InkType.Body, color = palette.textPrimary)
-            ThreeVoiceModelOptions(choice, if (checkingCapability) null else capabilities, !busy, ::selectChoice) { engine, narrator ->
+            ThreeVoiceModelOptions(choice, if (checkingCapability) null else capabilities, !busy && model.usesComputer, ::selectChoice) { engine, narrator ->
                 timbreDetails = engine to narrator
             }
             val status = when {
+                !model.usesComputer -> "当前使用手机系统 TTS，电脑多人声暂不参与朗读；切回电脑模式即可恢复原设置。"
                 !threeVoice -> "未启用多人声 · 使用基础朗读"
                 !paired || !enabled || voice == null -> "选择已保存 · 电脑连接后自动准备"
                 !supported -> "所选模型暂不可用 · 使用基础朗读"
@@ -248,6 +344,16 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
             }
             Text(status, style = InkType.Caption,
                 color = if (playback.threeVoicePlaying && supported) palette.accent else palette.textSecondary)
+        }
+
+        if (playback.active) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.background)
+                .padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("实际朗读 · " + playbackVoiceLabel(playback), style = InkType.Caption, color = palette.textPrimary)
+                if (playback.actualVoiceLabel.isNotBlank() && playback.actualVoiceDetail.isNotBlank()) {
+                    Text(playback.actualVoiceDetail, style = InkType.Caption, color = palette.textSecondary)
+                }
+            }
         }
 
         VoiceSettingsRule()
@@ -269,6 +375,7 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                         Column(Modifier.weight(1f)) {
                             Text(value.title, style = InkType.Body, color = palette.textPrimary)
                             Text(when (value) {
+                                ComputerVoiceModel.PHONE -> "手机本机朗读 · 不使用电脑"
                                 ComputerVoiceModel.AUTO -> "随正文语言切换"
                                 ComputerVoiceModel.XIAOXIAO -> "中文／英语 · 电脑本地"
                                 ComputerVoiceModel.XIAOXIAO_CLOUD -> "中文／英语 · 需电脑配置 Azure"
@@ -305,7 +412,7 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                         busy = true
                         try {
                             capabilities = withContext(Dispatchers.IO) { client.pair(code, host) }
-                            paired = true; enabled = true; code = ""; showConnection = false; refreshPlayback()
+                            paired = true; enabled = true; code = ""; host = client.savedAddress; showConnection = false; refreshPlayback()
                             message = "电脑已配对"
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (error: Exception) { message = error.message ?: "连接失败" }
@@ -313,15 +420,32 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                     }
                 }
             } else {
+                Text("原配对信息会保留。自动连接失败时，可输入电脑 WLAN 的 IPv4 地址（电脑 ipconfig）更新地址，无需取消配对。",
+                    style = InkType.Caption, color = palette.textSecondary)
+                InkTextField(value = host, onValueChange = { host = it.take(15) }, placeholder = "电脑 IPv4 地址")
+                InkTextButton(if (busy) "正在连接…" else "更新电脑地址", modifier = Modifier.fillMaxWidth()) {
+                    if (!busy && enabled && host.isNotBlank()) scope.launch {
+                        busy = true
+                        try {
+                            capabilities = withContext(Dispatchers.IO) { client.reconnectAddress(host) }
+                            host = client.savedAddress
+                            showConnection = false
+                            refreshPlayback()
+                            message = "已验证原电脑并更新地址"
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: Exception) { message = error.message ?: "连接失败，原配对保持不变" }
+                        finally { busy = false }
+                    }
+                }
                 InkTextButton("取消配对", modifier = Modifier.fillMaxWidth()) {
                     if (!busy) { releasePreview(); client.forget(); paired = false; enabled = false; refreshPlayback()
-                        capabilities = null; showConnection = false; message = "已取消配对，模型选择已保留" }
+                        capabilities = null; host = ""; showConnection = false; message = "已取消配对，模型选择已保留" }
                 }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             VoiceSmallAction(R.drawable.ic_wifi, "测试连接", enabled = paired && enabled && !busy && !checkingCapability, modifier = Modifier.weight(1f), onClick = ::testConnection)
-            VoiceSmallAction(R.drawable.ic_play, if (busy) "请稍候" else "试听语音", enabled = paired && enabled && !busy,
+            VoiceSmallAction(R.drawable.ic_play, if (busy) "请稍候" else "试听语音", enabled = (!model.usesComputer || paired && enabled) && !busy,
                 modifier = Modifier.weight(1f), onClick = ::startPreview)
         }
         if (message.isNotBlank()) Text(message, style = InkType.Caption, color = palette.accent)
@@ -374,3 +498,11 @@ private fun VoiceSmallAction(icon: Int, label: String, enabled: Boolean, modifie
         Text(label, style = InkType.Caption, color = tint)
     }
 }
+
+/** Engine status is only asserted after the player has reported the actual source. */
+internal fun playbackVoiceLabel(state: com.inkreader.tts.TtsState): String =
+    state.actualVoiceLabel.takeIf { it.isNotBlank() } ?: when {
+        state.buffering -> "准备朗读"
+        state.playing -> "等待朗读"
+        else -> "尚未朗读"
+    }

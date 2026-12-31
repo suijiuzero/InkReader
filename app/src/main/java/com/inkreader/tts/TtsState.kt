@@ -29,7 +29,12 @@ data class TtsState(
     val computerModel: String = "自动",
     val buffering: Boolean = false,
     val threeVoiceStatus: String = "",
-    val threeVoicePlaying: Boolean = false
+    val threeVoicePlaying: Boolean = false,
+    // Only set when an actual MediaPlayer/TTS utterance begins, never inferred from LAN connectivity.
+    val actualVoiceLabel: String = "",
+    val actualVoiceDetail: String = "",
+    // UTF-16 source position from actual audible unit/range, -1 until the first start.
+    val speechOffset: Int = -1
 )
 
 object TtsBus {

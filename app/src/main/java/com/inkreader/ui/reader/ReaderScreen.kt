@@ -127,6 +127,7 @@ import com.inkreader.data.model.PageMode
 import com.inkreader.parse.ChapterSplitter
 import com.inkreader.parse.RichKind
 import com.inkreader.tts.TtsBus
+import com.inkreader.tts.TtsService
 import com.inkreader.ui.component.InkIcon
 import com.inkreader.ui.component.InkIconButton
 import com.inkreader.ui.component.InkLoading
@@ -227,6 +228,7 @@ fun ReaderScreen(
      * 点击左右边缘、音量键都从这里进。
      */
     fun turn(delta: Int) {
+        session.suspendTtsFollow()
         val layered = session.prefs.pageMode == PageMode.PAGE &&
             session.prefs.pageAnimation.isLayeredFlip
         if (session.prefs.pageMode == PageMode.SCROLL) {
@@ -359,24 +361,77 @@ fun ReaderScreen(
     }
 
     // 朗读跟随：自动翻到正在朗读的那一
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val inForeground = isCurrentReader && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+
+    fun returnToSpeech() {
+        if (!tts.active || tts.bookId != bookId) return
+        session.resumeTtsFollow()
+        val offset = tts.speechOffset.takeIf { it >= 0 } ?: tts.sentenceStart.coerceAtLeast(0)
+        if (!session.changingChapter && session.chapterIndex == tts.chapterIndex) session.jumpToOffset(offset, forTts = true)
+        else session.gotoChapter(tts.chapterIndex, offset, forTts = true)
+    }
+
+    // A fresh reading session follows speech by default; browsing independently
+    // never seeks audio. The explicit return action restores automatic follow.
+    LaunchedEffect(tts.active, tts.bookId) { session.resumeTtsFollow() }
     LaunchedEffect(followRequest) {
         if (followRequest > 0 && tts.active && tts.bookId == bookId) {
             chrome = false
             showTheme = false
-            if (session.chapterIndex == tts.chapterIndex) session.jumpToOffset(tts.sentenceStart)
-        }
-    }
-    LaunchedEffect(tts.sentenceStart, tts.chapterIndex, tts.active, tts.bookId, followRequest) {
-        if (!tts.active || tts.bookId != bookId) return@LaunchedEffect
-        if (tts.chapterIndex != session.chapterIndex) {
-            session.gotoChapter(tts.chapterIndex, tts.sentenceStart.coerceAtLeast(0))
-        } else {
-            session.followTts(tts.sentenceStart)
+            returnToSpeech()
         }
     }
 
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val inForeground = isCurrentReader && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    // Do not follow sentenceStart: the service may publish a prepared/queued
+    // sentence before its PCM starts. speechOffset is an actual playback event.
+    LaunchedEffect(tts.speechOffset, tts.chapterIndex, tts.active, tts.playing, tts.bookId,
+        session.chapterIndex, session.changingChapter, session.pages, session.hasSpeechPageLayout, session.ttsFollowSuspended, inForeground) {
+        if (!inForeground || !tts.active || !tts.playing || tts.bookId != bookId ||
+            session.ttsFollowSuspended || session.changingChapter || tts.speechOffset < 0) return@LaunchedEffect
+        if (tts.chapterIndex != session.chapterIndex) {
+            session.gotoChapter(tts.chapterIndex, tts.speechOffset, forTts = true)
+        } else {
+            session.followTts(tts.speechOffset)
+        }
+    }
+
+    // A layout is the authority for offsets. Send complete current-page cuts
+    // and reliable cached neighbour cuts before the service reaches them.
+    // During repagination null means "not measured", rather than clearing valid
+    // cuts midway through an already submitted unit.
+    // Range callbacks can be frequent. Derive from layout state rather than
+    // rescanning every page and allocating offset arrays for each spoken word.
+    val speechBoundarySets by remember(session) {
+        derivedStateOf {
+            val visibleChapter = session.chapterIndex
+            (visibleChapter - 1..visibleChapter + 1).mapNotNull { index ->
+                session.ttsPageBoundaries(index)?.let { index to it }
+            }
+        }
+    }
+    val largeChapterOffset = if (speechBoundarySets.any { it.second.size > 16_384 })
+        tts.speechOffset.takeIf { it >= 0 } ?: tts.sentenceStart.takeIf { it >= 0 } ?: session.currentOffset()
+    else 0
+    val speechBoundaryWindows = remember(speechBoundarySets, tts.chapterIndex, largeChapterOffset) {
+        speechBoundarySets.map { (index, boundaries) ->
+            val offset = if (index == tts.chapterIndex) largeChapterOffset else 0
+            index to speechBoundaryWindow(boundaries, offset).toList()
+        }
+    }
+    LaunchedEffect(tts.active, tts.bookId, inForeground, speechBoundaryWindows) {
+        if (!inForeground || !tts.active || tts.bookId != bookId) return@LaunchedEffect
+        for ((index, cuts) in speechBoundaryWindows) {
+            runCatching {
+                ctx.startService(Intent(ctx, TtsService::class.java).apply {
+                    action = TtsService.ACTION_PAGE_BOUNDARIES
+                    putExtra(TtsService.EXTRA_BOOK, bookId)
+                    putExtra(TtsService.EXTRA_CHAPTER, index)
+                    putExtra(TtsService.EXTRA_PAGE_BOUNDARIES, cuts.toIntArray())
+                })
+            }
+        }
+    }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val view = LocalView.current
     val autoReading = autoTurn.running && inForeground
@@ -520,8 +575,12 @@ fun ReaderScreen(
                 }
                 val ttsForCurrent = tts.active && tts.bookId == bookId
                 val ttsChapterArg = if (ttsForCurrent) tts.chapterIndex else -1
-                val ttsStartArg = if (ttsForCurrent) tts.sentenceStart else -1
-                val ttsEndArg = if (ttsForCurrent) tts.sentenceEnd else -1
+                val ttsStartedUnit = ttsForCurrent && tts.speechOffset >= 0 &&
+                    tts.speechOffset in tts.sentenceStart..tts.sentenceEnd
+                val ttsStartArg = if (ttsStartedUnit) tts.sentenceStart else -1
+                val ttsEndArg = if (ttsStartedUnit) tts.sentenceEnd else -1
+                val ttsFollowArg = if (ttsForCurrent && tts.playing && inForeground &&
+                    !session.ttsFollowSuspended) tts.speechOffset else -1
                 val onTapCb: (Float) -> Unit = { x -> onPageTap(x) }
                 val onSelectCb: (Int, Int) -> Unit = { s, e ->
                     selAnchor = s to e
@@ -584,6 +643,7 @@ fun ReaderScreen(
                                 ttsChapter = ttsChapterArg,
                                 ttsStart = ttsStartArg,
                                 ttsEnd = ttsEndArg,
+                                ttsFollowOffset = ttsFollowArg,
                                 onTap = onTapCb,
                                 onSelect = onSelectCb,
                                 onExtend = onExtendCb,
@@ -697,6 +757,11 @@ fun ReaderScreen(
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
                     if (tts.active && selection == null && !showToc && !showSettings && !showSearch && !showTts) {
                         if (!chrome && tts.bookId == bookId) {
+                            if (session.ttsFollowSuspended) {
+                                InkTextButton(stringResource(R.string.reader_return_to_speech),
+                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                        .clip(RoundedCornerShape(999.dp)).background(p.surfaceHigh)) { returnToSpeech() }
+                            }
                             com.inkreader.ui.component.ReadingPause(tts, Modifier.align(Alignment.CenterHorizontally))
                         } else MiniTtsBar(tts, includeNavigationBarPadding = !chrome, onOpen = onListen)
                     }
@@ -782,9 +847,11 @@ fun ReaderScreen(
                         onReadAloud = {
                             val s = selection ?: return@SelectionBar
                             selection = null
-                            com.inkreader.tts.TtsService.startReading(
+                            session.resumeTtsFollow()
+                            TtsService.startReading(
                                 ctx, bookId, session.chapterIndex, s.start,
-                                com.inkreader.tts.SleepMode.OFF
+                                com.inkreader.tts.SleepMode.OFF,
+                                speechBoundaryWindow(session.ttsPageBoundaries(session.chapterIndex).orEmpty(), s.start)
                             )
                         },
                         onHighlight = { colorIdx ->
@@ -889,8 +956,10 @@ fun ReaderScreen(
                         android.content.pm.PackageManager.PERMISSION_GRANTED) {
                         notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                     }
-                    com.inkreader.tts.TtsService.startReading(
-                        ctx, bookId, session.chapterIndex, offset, sleep
+                    session.resumeTtsFollow()
+                    TtsService.startReading(
+                        ctx, bookId, session.chapterIndex, offset, sleep,
+                        speechBoundaryWindow(session.ttsPageBoundaries(session.chapterIndex).orEmpty(), offset)
                     )
                 },
                 onStop = { com.inkreader.tts.TtsService.send(ctx, com.inkreader.tts.TtsService.ACTION_STOP) },
@@ -1711,6 +1780,7 @@ private fun ScrollingBody(
     ttsChapter: Int,
     ttsStart: Int,
     ttsEnd: Int,
+    ttsFollowOffset: Int,
     onTap: (Float) -> Unit,
     onSelect: (Int, Int) -> Unit,
     onExtend: (Int) -> Unit,
@@ -1731,7 +1801,10 @@ private fun ScrollingBody(
     val manuallyDragging by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(manuallyDragging) {
         // A user drag takes priority over a restore waiting for text measurement.
-        if (manuallyDragging && session.jumpRequest != null) session.consumeJumpRequest()
+        if (manuallyDragging) {
+            session.suspendTtsFollow()
+            if (session.jumpRequest != null) session.consumeJumpRequest()
+        }
     }
 
     if (flow.isEmpty() || session.blocks.isEmpty()) {
@@ -1745,13 +1818,13 @@ private fun ScrollingBody(
     }
 
     // Keep manual scrolling uninterrupted while the spoken line is already visible.
-    LaunchedEffect(ttsChapter, ttsStart, session.chapterIndex, layoutKey) {
-        if (ttsChapter != session.chapterIndex || ttsStart < 0 || manuallyDragging ||
-            session.changingChapter || session.jumpRequest != null) return@LaunchedEffect
+    LaunchedEffect(ttsChapter, ttsFollowOffset, session.chapterIndex, layoutKey) {
+        if (ttsChapter != session.chapterIndex || ttsFollowOffset < 0 || manuallyDragging ||
+            session.ttsFollowSuspended || session.changingChapter || session.jumpRequest != null) return@LaunchedEffect
         val info = listState.layoutInfo
         val visible = info.visibleItemsInfo.any { row ->
             val item = visibleFlowItem(row) ?: return@any false
-            val local = ttsStart - item.block.start
+            val local = ttsFollowOffset - item.block.start
             if (item.chapterIndex != ttsChapter || local !in item.block.text.indices) return@any false
             val key = ttsChapter to item.block.start
             val layout = layouts[key] ?: return@any false
@@ -1760,7 +1833,7 @@ private fun ScrollingBody(
             top + layout.getLineTop(line) >= info.viewportStartOffset &&
                 top + layout.getLineBottom(line) <= info.viewportEndOffset
         }
-        if (!visible) session.jumpToOffset(ttsStart)
+        if (!visible) session.jumpToOffset(ttsFollowOffset, forTts = true)
     }
 
     // 段内可见行映射回原文字符位置，避免长段落始终只保存段首。
@@ -1860,7 +1933,7 @@ private fun ScrollingBody(
             session.changingChapter || listState.isScrollInProgress || manuallyDragging || session.currentOffset() != original) return@LaunchedEffect
         val visible = listState.layoutInfo.visibleItemsInfo
         if (visible.isNotEmpty() && visible.all { it.index < session.flowCurrentStart && visibleFlowItem(it) != null }) {
-            session.jumpToOffset(original)
+            session.jumpToOffset(original, forTts = true)
         }
     }
 
@@ -2545,4 +2618,13 @@ private fun ChapterFlash(index: Int, title: String, total: Int) {
             color = p.textFaint
         )
     }
+}
+
+
+private fun speechBoundaryWindow(boundaries: List<Int>, offset: Int): IntArray {
+    if (boundaries.size <= 16_384) return boundaries.toIntArray()
+    val found = boundaries.binarySearch(offset)
+    val index = if (found >= 0) found else -found - 1
+    val first = (index / 4_000 * 4_000 - 4_000).coerceAtLeast(0)
+    return boundaries.subList(first, (first + 12_000).coerceAtMost(boundaries.size)).toIntArray()
 }

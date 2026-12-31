@@ -194,14 +194,37 @@ internal fun ChoiceRow(label: String, selected: Boolean, onSelect: () -> Unit, i
     }
 }
 
+/** Compact, themed reset affordance shared by the reading and listening sheets.
+ * The glyph is intentionally text-sized; the surrounding independent button is larger.
+ */
+@Composable
+internal fun VoiceParameterReset(description: String, onReset: () -> Unit, iconSize: Int = 15) {
+    val p = LocalInkPalette.current
+    Box(Modifier.size(32.dp).clip(CircleShape)
+        .clickable(role = Role.Button, onClickLabel = description, onClick = onReset),
+        contentAlignment = Alignment.Center) {
+        InkIcon(R.drawable.ic_voice_reset, description, tint = p.accent, size = iconSize)
+    }
+}
+
 @Composable
 internal fun VoiceSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int, unit: String,
-                         onValue: (Float) -> Unit, commit: () -> Unit) {
+                         resetDescription: String, onValue: (Float) -> Unit, commit: () -> Unit) {
     val p = LocalInkPalette.current
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(label, Modifier.weight(1f), color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Text("%.1f".format(value) + unit, color = p.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(label, Modifier.weight(1f), color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("%.1f".format(value) + unit, color = p.accent, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                VoiceParameterReset(resetDescription, {
+                    if (value != 1f) {
+                        onValue(1f)
+                        commit()
+                    }
+                })
+            }
         }
         Slider(value, onValue, Modifier.fillMaxWidth().semantics { contentDescription = label }, valueRange = range,
             steps = steps, onValueChangeFinished = commit, colors = SliderDefaults.colors(thumbColor = p.accent,

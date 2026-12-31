@@ -88,6 +88,8 @@
     <string name="sheets_tts_from_chapter">从本章开头</string>
     <string name="sheets_tts_rate">语速 · %1$sx</string>
     <string name="sheets_tts_pitch">音调 · %1$s</string>
+    <string name="sheets_tts_reset_rate">恢复默认语速</string>
+    <string name="sheets_tts_reset_pitch">恢复默认音调</string>
     <string name="sheets_tts_timer">定时停止</string>
     <string name="sheets_tts_sleep_off">不限时</string>
     <string name="sheets_tts_sleep_15">15 分</string>

@@ -7,13 +7,13 @@ An Android reader for local books and annotations, with optional Wi-Fi transfer 
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-brightgreen.svg)](https://developer.android.com/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0-purple.svg)](https://kotlinlang.org/)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
-[![Version](https://img.shields.io/badge/version-1.20.1-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.20.3-orange.svg)](CHANGELOG.md)
 
 [简体中文](#简体中文) ｜ [English](#english)
 
 ## 简体中文
 
-当前版本 **1.20.1（versionCode 77）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
+当前版本 **1.20.3（versionCode 79）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
 
 ### 主要功能
 
@@ -35,6 +35,8 @@ An Android reader for local books and annotations, with optional Wi-Fi transfer 
 4. 点击封面阅读；点正文中央呼出工具栏，进入目录、主题、朗读或搜索。
 
 无编号且正文无标题的散篇，可选「合并为一本书」＋「每个文件作为一章」＋「按选择顺序」。普通 ZIP 请先解压，再选择其中受支持的书籍文件。Wi-Fi 上传后仍需在手机确认导入。详细操作见 [使用说明](docs/使用说明.md)。
+
+电脑朗读支持同一可信、可互通的局域网，包括共同连接 Wi‑Fi、手机开启热点后电脑连接该热点，以及允许局域网访问的 VPN。配对一次即可随网络地址变化自动重连；如自动发现受限，可在「电脑语音 → 电脑连接 → 更新电脑地址」验证原电脑并更新 IPv4，无需取消配对。新版电脑端和安卓端配合支持无密钥探测及同一配对身份校验；不会突破访客网络、热点或 VPN 的隔离策略。语速、音调数值右侧各有独立重置图标，恢复 1.0。基础朗读模型可明确选手机系统 TTS（即使电脑已连接也不请求电脑合成，保留配对和音色），或选电脑晓晓等。播放状态显示实际起播的手机/电脑音源，电脑多人声未就绪时的单声回退与手机回退明确区分。分页朗读按真实页边界拆分，系统语音以实际范围回调自动翻页；电脑音频以已校准的拆分单元起播翻页，不估算字级时间。手动浏览可暂时取消追随，点「回到朗读」恢复。
 
 ### 能力与数据边界
 
@@ -78,7 +80,9 @@ adb -s DEVICE_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 Chapter reading history is independent of the current book position: skipped chapters remain unread, read chapters turn grey, partial chapters also show a percentage, and completed chapters stay grey without a percentage when revisited. Older versions can migrate only the last known chapter position. Newly generated chapters after resplitting start new records; undo and full backups preserve the corresponding records.
 
-Current version: **1.20.1 (versionCode 77)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
+Current version: **1.20.3 (versionCode 79)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
+
+Paired computer speech reconnects across reachable trusted LANs, including Wi-Fi, a phone-hosted hotspot and VPNs that allow local access. If automatic discovery is blocked, update the PC's IPv4 in computer-voice connection settings without unpairing. Isolation imposed by a hotspot, guest network or VPN is respected. Rate and pitch each have an independent reset to 1.0. Phone system TTS is an explicit base model even when a PC is paired; pairing and voice choices remain saved. The player reports the audio source that actually starts, separating PC single-voice fallback from phone TTS. Paginated listening splits at real page boundaries, follows system-TTS range callbacks and actual PC segment starts, and offers a return-to-reading action after manual browsing.
 
 ### Features and workflow
 

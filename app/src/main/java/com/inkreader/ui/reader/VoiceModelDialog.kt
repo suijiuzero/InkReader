@@ -89,6 +89,7 @@ fun VoiceModelDialog(
                                         .padding(horizontal = 6.dp, vertical = 3.dp))
                             }
                             Text(when (model) {
+                                ComputerVoiceModel.PHONE -> "手机本机语音 · 无需连接电脑"
                                 ComputerVoiceModel.AUTO -> "随文字语言切换声音"
                                 ComputerVoiceModel.XIAOXIAO -> "温柔女声 · 中文 / 英语"
                                 ComputerVoiceModel.XIAOXIAO_CLOUD -> "Azure 云端神经女声 · 中文 / 英语"
@@ -103,6 +104,7 @@ fun VoiceModelDialog(
                     verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("使用提示", style = InkType.Caption.copy(fontWeight = FontWeight.SemiBold), color = p.textPrimary)
                     Text(when (draft) {
+                        ComputerVoiceModel.PHONE -> "强制使用手机系统 TTS。电脑配对及多人声配置会保留，切回电脑模式即可恢复。"
                         ComputerVoiceModel.AUTO -> "自动识别章节语言。中文、英文使用晓晓，日语优先使用七海。"
                         ComputerVoiceModel.XIAOXIAO -> "固定使用晓晓，适合中文和英文。日文读音可能不完整，建议改用七海或自动。"
                         ComputerVoiceModel.XIAOXIAO_CLOUD -> "使用电脑端配置的官方 Azure Speech API 朗读，需电脑保持联网；未在电脑网页配置密钥时不可用。"

@@ -1,6 +1,6 @@
 # Ink Reader — User Guide
 
-For version 1.20.1. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
+For version 1.20.3. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
 
 PDF scans, textless vector pages and pages with images that cannot be decoded separately use the full page image. Tap to enlarge. Ordinary text pages still reflow. Full-page images do not create OCR or searchable text. Reimport the original PDF if an older book contains only image placeholder text.
 
@@ -116,14 +116,16 @@ Long-press to extend a text selection, highlight, bookmark or annotate. Pull dow
 
 ## Read-aloud and computer voices
 
-Open Read aloud in the reader to start from the current page or chapter beginning and adjust rate, pitch and sleep timer. Phone TTS depends on installed engines and language data.
+Open Read aloud in the reader to start from the current page or chapter beginning and adjust rate, pitch and sleep timer. The reset icons beside the rate and pitch values restore each independently to 1.0. Phone TTS depends on installed engines and language data.
 
-- Start the project's Windows voice bridge, keep both devices on the same trusted Wi-Fi, and enter the 16-character pairing code under 电脑语音 (computer voice).
-- A manual private IPv4 address is available if discovery fails. 测试连接 tests the connection; 试听语音 plays a preview through the phone's media output.
-- 选择朗读模型 opens the model picker beside the unpair action. Choose Auto, Xiaoxiao, Nanami or separately configured Xiaoxiao (cloud) and save; cancelling keeps the old choice.
+- Start the Windows voice bridge and keep both devices on a reachable trusted LAN: shared Wi-Fi or a phone-hosted hotspot joined by the PC. Enter the 16-character pairing code under 电脑语音 (computer voice) on first pairing.
+- Network, hotspot, IP and VPN changes trigger automatic reconnection to the same paired PC. If discovery fails, open 电脑连接 (computer connection), enter the PC's WLAN IPv4 from ipconfig, and select 更新电脑地址 (update address); no unpairing is needed. 测试连接 tests connectivity; 试听语音 plays a preview through the phone's media output.
+- A VPN must allow LAN access; guest/hotspot isolation cannot be bypassed. Use a reachable trusted network and do not disable firewall protections. For the new proof-based discovery, update both the phone and PC service, pause listening and reopen the original PC launcher normally.
+- Open the reading model picker in voice settings. Choose explicit Phone system TTS (keeps the existing pairing and PC voice settings, but uses the phone), Auto, Xiaoxiao, Nanami or separately configured Xiaoxiao (cloud) and save; cancelling keeps the old choice.
 - Auto uses Xiaoxiao for Chinese/English and prefers Nanami for Japanese. Nanami must be installed on the computer. Japanese written entirely in kanji may need manual Nanami selection.
 - Preview uses the new model immediately. Stop and restart existing listening to apply a changed model; pause listening before previewing.
-- If the PC is unavailable, the app attempts phone TTS. If the required phone language is unavailable too, listening pauses with a message. Keep the PC awake, signed in and reachable.
+- If the PC is unavailable, the app attempts phone TTS and reconnects at a sentence boundary when the PC is reachable. If the required phone language is unavailable too, listening pauses with a message. Keep the PC awake, signed in and reachable.
+- The player identifies the actual audio that starts. PC single-voice fallback while neural audio prepares is different from phone TTS. Paginated listening splits at known real page boundaries, uses actual phone-TTS range callbacks and actual PC segment starts rather than guessed word timings. Manual browsing pauses following; Return to reading restores it.
 - The floating player moves above visible reader controls without resizing the text page.
 
 Only the current sentence and the next prefetched sentence are sent to the paired PC. LAN traffic uses HTTP without TLS encryption. Use a trusted network. Voice pairing credentials are excluded from system backup. Some computer-voice controls currently retain Chinese labels.

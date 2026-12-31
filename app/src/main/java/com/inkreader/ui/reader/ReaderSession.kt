@@ -176,6 +176,34 @@ class ReaderSession(
     var pageIndex by mutableStateOf(0)
         private set
 
+    // Pages can remain visible while a new viewport/chapter is measured. Never
+    // publish those obsolete offsets as speech boundaries.
+    private var speechPageLayoutReady by mutableStateOf(false)
+    val hasSpeechPageLayout: Boolean get() = speechPageLayoutReady
+    var ttsFollowSuspended by mutableStateOf(false)
+        private set
+
+    fun suspendTtsFollow() { ttsFollowSuspended = true }
+    fun resumeTtsFollow() { ttsFollowSuspended = false }
+
+    /** Null means not measured yet; an empty list intentionally disables page cuts. */
+    fun ttsPageBoundaries(index: Int): List<Int>? {
+        if (index !in chapters.indices) return null
+        if (prefs.pageMode != PageMode.PAGE) return emptyList()
+        val measured = when (index) {
+            chapterIndex -> if (speechPageLayoutReady && !changingChapter)
+                Triple(pages, chapterText.length, true) else null
+            nextChapter?.index -> nextChapter?.let { Triple(it.pages, it.text.length, it.pagesComplete) }
+            prevChapter?.index -> prevChapter?.let { Triple(it.pages, it.text.length, it.pagesComplete) }
+            else -> null
+        } ?: return null
+        val realPages = measured.first.filterNot { it.endMarker }
+        val ends = if (measured.third) realPages.dropLast(1) else realPages
+        return com.inkreader.tts.PageSpeechBoundaries.fromPageEnds(
+            ends.map { it.endOffset }, measured.second
+        )
+    }
+
     /** 页面可用高度（px）。末页判断「已读完」标记是排在正文下方还是单独成页时要用。 */
     var pageHeightPx by mutableIntStateOf(0)
         private set
@@ -211,7 +239,7 @@ class ReaderSession(
         val pagesComplete: Boolean
     )
 
-    private var prevChapter: CachedChapter? = null
+    private var prevChapter by mutableStateOf<CachedChapter?>(null)
     private var nextChapter by mutableStateOf<CachedChapter?>(null)
 
     /** 分页模式的页槽（含邻章衔接页） */
@@ -459,6 +487,8 @@ class ReaderSession(
         pendingPageSeek = pageTarget
         pageTurn = null
         chapterLoadJob?.cancel()
+        val oldSpeechPagesReady = speechPageLayoutReady
+        speechPageLayoutReady = false
         paginationJob?.cancel()
         val generation = ++chapterGeneration
         changingChapter = true
@@ -509,14 +539,15 @@ class ReaderSession(
                         pendingPageSeek = null
                     }
                     pendingOffset = null
+                    speechPageLayoutReady = true
                 } else if (andPaginate) {
                     repaginate(keepOffset = offset.coerceAtLeast(0))
                 }
 
                 // 把刚离开的章节直接变成邻章缓存：来回翻章都不用重新解析
                 // discardOldCache=true 时不缓存旧章——拆章后旧章正文已变，缓存会导致往回滑时串正文
-                if (!discardOldCache && loadLayout == layoutGeneration && oldPages.isNotEmpty() && oldIndex != index) {
-                    val old = CachedChapter(oldIndex, oldTitle, oldText, oldBlocks, oldPages, true)
+                if (!discardOldCache && oldSpeechPagesReady && loadLayout == layoutGeneration && oldPages.isNotEmpty() && oldIndex != index) {
+                    val old = CachedChapter(oldIndex, oldTitle, oldText, oldBlocks, oldPages, oldSpeechPagesReady)
                     if (index == oldIndex + 1) prevChapter = old
                     else if (index == oldIndex - 1) nextChapter = old
                 }
@@ -541,6 +572,7 @@ class ReaderSession(
      * 这样字号/行距变化引起的二次分页不会把读者甩回第一章开头。
      */
     fun repaginate(keepOffset: Int = pendingOffset ?: currentOffset()) {
+        speechPageLayoutReady = false
         val original = measurer ?: run { rebuildPager(); rebuildFlow(); return }
         val style = pendingStyle ?: return
         val d = pendingDensity ?: return
@@ -568,6 +600,7 @@ class ReaderSession(
             if (!isActive || serial != paginationSerial || chapter != chapterGeneration ||
                 layout != layoutGeneration || inputBlocks !== blocks) return@launch
             pages = withEndMarker(result, chapterText.length, h, d)
+            speechPageLayoutReady = true
             pageHeightPx = h
             // A completed measurement must not rewind a scroll that the user has
             // already started after the initial restore was consumed/cancelled.
@@ -895,6 +928,7 @@ class ReaderSession(
 
     fun onUserPage(index: Int) {
         if (index == pageIndex) return
+        suspendTtsFollow()
         relayoutAnchor = null
         pageIndex = index
         saveProgress()
@@ -915,6 +949,7 @@ class ReaderSession(
         }
         val pg = e.page ?: return
         if (e.chapterIndex == chapterIndex) return
+        suspendTtsFollow()
         loadChapter(e.chapterIndex, pg.startOffset)
     }
 
@@ -925,11 +960,13 @@ class ReaderSession(
         if (changingChapter || pendingPageSeek != null || jumpRequest != null) return
         if (targetChapter == chapterIndex) return
         if (targetChapter !in chapters.indices) return
+        suspendTtsFollow()
         loadChapter(targetChapter, anchorOffset)
     }
 
-    fun gotoChapter(index: Int, offset: Int = 0) {
+    fun gotoChapter(index: Int, offset: Int = 0, forTts: Boolean = false) {
         if (index !in chapters.indices) return
+        if (!forTts) suspendTtsFollow()
         navigationRevision++
         loadChapter(index, offset)
     }
@@ -961,6 +998,7 @@ class ReaderSession(
 
     /** Previewing is metadata only; the released target paginates at most the selected chapter. */
     fun seekToPage(target: BookPageTarget) {
+        suspendTtsFollow()
         relayoutAnchor = null
         if (target.chapterIndex !in chapters.indices) return
         navigationRevision++
@@ -975,8 +1013,9 @@ class ReaderSession(
         } else loadChapter(target.chapterIndex, pageTarget = target)
     }
 
-    fun jumpToOffset(offset: Int) {
+    fun jumpToOffset(offset: Int, forTts: Boolean = false) {
         if (offset < 0) return
+        if (!forTts) suspendTtsFollow()
         relayoutAnchor = null
         navigationRevision++
         pageTurn = null
@@ -1296,12 +1335,18 @@ class ReaderSession(
 
     /** TTS 报到新的句子起点时，把阅读器翻到包含该偏移的那一页 */
     fun followTts(offset: Int) {
-        if (offset < 0) return
-        if (prefs.pageMode == PageMode.SCROLL) return
+        if (offset < 0 || ttsFollowSuspended || changingChapter) return
+        if (prefs.pageMode == PageMode.SCROLL || !speechPageLayoutReady) return
         val idx = Paginator.pageForOffset(pages, offset)
         if (idx != pageIndex && idx in pages.indices) {
+            // Invalidate old pager/curl callbacks before switching to the measured
+            // target page, otherwise a pending settled callback could turn us back.
             relayoutAnchor = null
+            navigationRevision++
+            pageTurn = null
+            pendingOffset = null
             pageIndex = idx
+            saveProgress()
         }
     }
 

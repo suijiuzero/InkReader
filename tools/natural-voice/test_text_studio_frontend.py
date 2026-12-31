@@ -1,5 +1,6 @@
 """Pure local frontend contract, JS syntax and real PCM sample calculations."""
 import html.parser
+import re
 import shutil
 import subprocess
 import unittest
@@ -10,12 +11,15 @@ class PageParser(html.parser.HTMLParser):
     def __init__(self):
         super().__init__()
         self.ids = []
+        self.elements = {}
         self.external = []
         self.scripts = []
         self._script = False
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        if "id" in a: self.ids.append(a["id"])
+        if "id" in a:
+            self.ids.append(a["id"])
+            self.elements[a["id"]] = (tag, a)
         if tag in ("script", "link", "img") and (a.get("src") or a.get("href")):
             self.external.append(a.get("src") or a.get("href"))
         if tag == "script": self._script = True
@@ -49,6 +53,36 @@ class StudioFrontendTests(unittest.TestCase):
         self.assertIn("URL.revokeObjectURL", self.page)
         self.assertIn('textContent', self.page)
         self.assertIn('function startTab()', self.page)
+
+    def test_speed_and_pitch_reset_buttons_are_separate(self):
+        for target in ("Rate", "Pitch"):
+            tag, attrs = self.parser.elements["studioReset" + target]
+            self.assertEqual(tag, "button")
+            self.assertEqual(attrs["type"], "button")
+            self.assertTrue(attrs.get("aria-label"))
+            self.assertEqual(self.parser.elements["studio" + target][1]["value"], "1")
+            self.assertIn("studio" + target + "Value", self.parser.ids)
+
+    @unittest.skipUnless(shutil.which("node"), "Node unavailable")
+    def test_reset_events_only_restore_the_corresponding_input(self):
+        handlers = re.findall(r'^\$\("studioReset(?:Rate|Pitch)"\)\.addEventListener\("click".*?\);$', "\n".join(self.parser.scripts), re.M)
+        self.assertEqual(len(handlers), 2)
+        setup = """
+const assert=require("node:assert/strict");
+const rate={value:"1.75",defaultValue:"1"},pitch={value:".75",defaultValue:"1"};
+const callbacks={};let updates=0;
+const $=id=>({addEventListener:(type,fn)=>{assert.equal(type,"click");callbacks[id]=fn}});
+function updateForm(){updates++}
+"""
+        verify = """
+callbacks.studioResetRate();
+assert.equal(rate.value,"1");assert.equal(pitch.value,".75");
+rate.value="2.1";callbacks.studioResetPitch();
+assert.equal(rate.value,"2.1");assert.equal(pitch.value,"1");assert.equal(updates,2);
+"""
+        result = subprocess.run(["node", "-"], input=setup+"\n".join(handlers)+verify,
+                                text=True, encoding="utf-8", capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "Node unavailable")
     def test_complete_embedded_javascript_syntax(self):

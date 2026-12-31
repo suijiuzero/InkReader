@@ -20,6 +20,13 @@ from text_studio import TextStudio,StudioError,StudioRetry
 from voice_profiles import ROWS,normalize_choices
 from local_reference_adapter import candidate_gender
 VOICE_PROFILE_VERSION=3
+NETWORK_DISCOVERY_VERSION=2
+PLAYBACK_REPORT_VERSION=1
+PC_SOURCES={"pc_xiaoxiao","pc_xiaoxiao_cloud","pc_nanami","pc_system_ja","pc_system_male","pc_system_female","pc_system","pc_system_multivoice","pc_neural"}
+SAPI_CODES={"sapi_busy","sapi_select_failed","sapi_output_failed","sapi_speak_failed","sapi_read_failed","sapi_worker_timeout","sapi_worker_protocol","invalid_audio","request_invalid","sapi_unavailable"}
+
+class VoiceSynthesisFailure(RuntimeError):
+    def __init__(self,code):super().__init__(code);self.code=code
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -52,6 +59,12 @@ def private_peer(host):
             ipaddress.ip_network("192.168.0.0/16"))))
     except ValueError:
         return False
+
+
+def voice_locate_proof(config, nonce, host, port):
+    """Proof of the existing key, tied to this nonce and actual listening endpoint."""
+    payload=f"{MARKER}:locate-v2:{nonce}:{config['id']}:{host}:{port}".encode("ascii")
+    return hmac.new(config["key"].encode("ascii"),payload,"sha256").hexdigest()
 
 
 def load_config():
@@ -136,9 +149,10 @@ class SapiWorker:
         self.languages = ["zh-CN", "en-US"]
         self.models = ["auto", "xiaoxiao"]
         self.last_voice = ""
+        self.result_local=threading.local()
         self.three_voice = False
         self.studio_guard=threading.RLock();self.studio_active=False;self.studio_preempted=False
-        self.stat_lock=threading.Lock();self.stats=dict(requests=0,completed=0,failed=0,active=0,lastMs=None,lastOK=None)
+        self.stat_lock=threading.Lock();self.stats=dict(requests=0,completed=0,failed=0,active=0,lastMs=None,lastOK=None,lastSource=None,lastFailure=None,failureReasons={})
 
     def close(self):
         if self.process:
@@ -165,11 +179,11 @@ class SapiWorker:
 
     def snapshot(self):
         with self.stat_lock:
-            stats=dict(self.stats)
+            stats=dict(self.stats);stats["failureReasons"]=dict(self.stats["failureReasons"])
         active=self.lock.locked()
         status="running" if active else "idle" if stats["lastOK"] else "failed" if stats["lastOK"] is False else "initializing"
         return dict(status=status,available=stats["lastOK"] is True,running=active,queued=max(0,stats["active"]-int(active)),
-                    completed=stats["completed"],failed=stats["failed"],lastMs=stats["lastMs"])
+                    completed=stats["completed"],failed=stats["failed"],lastMs=stats["lastMs"],lastSource=stats["lastSource"],lastFailure=stats["lastFailure"],failureReasons=stats["failureReasons"])
 
     def preempt_studio(self):
         # Only terminate the owned SAPI helper while it is processing a
@@ -193,57 +207,75 @@ class SapiWorker:
     def synthesize_studio(self,text,rate,pitch,language="auto",model="auto"):
         return self.synthesize(text,rate,pitch,language,model,studio=True)
 
+    def source_for_thread(self):
+        return getattr(self.result_local,"source","pc_system")
+
     def synthesize(self,text,rate,pitch,language="auto",model="auto",studio=False):
-        began=time.monotonic();ok=False
+        began=time.monotonic();ok=False;failure=None
+        self.result_local.source="pc_system"
         with self.stat_lock:self.stats["requests"]+=1;self.stats["active"]+=1
         try:
             data=self._synthesize(text,rate,pitch,language,model,studio);ok=True;return data
+        except VoiceSynthesisFailure as e:
+            failure=e.code;raise
+        except StudioRetry:
+            failure="studio_preempted";raise
+        except Exception:
+            failure="sapi_unavailable";raise
         finally:
             with self.stat_lock:
                 self.stats["active"]-=1;self.stats["completed" if ok else "failed"]+=1
                 self.stats["lastOK"]=ok;self.stats["lastMs"]=round((time.monotonic()-began)*1000)
+                if ok:self.stats["lastSource"]=self.source_for_thread()
+                else:
+                    self.stats["lastFailure"]=failure
+                    counts=self.stats["failureReasons"];counts[failure]=counts.get(failure,0)+1
 
     def _synthesize(self, text, rate, pitch, language="auto", model="auto",studio=False):
         if not self.lock.acquire(timeout=.05 if studio else 2):
             if studio:raise StudioRetry("reader priority")
-            raise TimeoutError("语音服务忙，请稍后重试")
+            raise VoiceSynthesisFailure("sapi_busy")
         if studio:
             with self.studio_guard:self.studio_active=True;self.studio_preempted=False
-        try:
-            if self.process is None or self.process.poll() is not None:
-                self._start()
+        def check_studio():
             if studio:
                 with self.studio_guard:
                     if self.studio_preempted:raise StudioRetry("reader priority")
-            self.process.stdin.write(json.dumps({"text": text, "rate": rate, "pitch": pitch,
-                                                 "language": speech_language(text, language), "model": model}) + "\n")
+        try:
+            if self.process is None or self.process.poll() is not None:self._start()
+            check_studio()
+            self.process.stdin.write(json.dumps({"text":text,"rate":rate,"pitch":pitch,
+                "language":speech_language(text,language),"model":model})+"\n")
             self.process.stdin.flush()
             try:
-                result = json.loads(self.lines.get(timeout=45))
-                if not result.get("ok"):
-                    raise RuntimeError("本地晓晓不可用，请检查 NaturalVoiceSAPIAdapter")
-                self.three_voice = result.get("three_voice") is True
-                self.languages = result.get("languages", self.languages)
-                self.models = result.get("models", self.models)
-                self.last_voice = result.get("voice", "")
-                audio = base64.b64decode(result["audio"], validate=True)
-                if not 44 < len(audio) <= 12_000_000 or audio[:4] != b"RIFF":
-                    raise ValueError("无效音频")
-                if studio:
-                    with self.studio_guard:
-                        if self.studio_preempted:raise StudioRetry("reader priority")
-                return audio
-            except Exception:
-                self.close()
-                if studio:
-                    with self.studio_guard:
-                        if self.studio_preempted:raise StudioRetry("reader priority")
-                raise
+                result=json.loads(self.lines.get(timeout=45))
+                if not isinstance(result,dict):raise ValueError()
+            except queue.Empty:
+                self.close();check_studio();raise VoiceSynthesisFailure("sapi_worker_timeout")
+            except (ValueError,TypeError):
+                self.close();check_studio();raise VoiceSynthesisFailure("sapi_worker_protocol")
+            if not result.get("ok"):
+                # The worker caught a per-sentence COM/XML error and remains alive.
+                # Do not kill/recreate a healthy SAPI adapter for the next sentence.
+                check_studio()
+                code=result.get("error")
+                raise VoiceSynthesisFailure(code if code in SAPI_CODES else "sapi_unavailable")
+            self.three_voice=result.get("three_voice") is True
+            self.languages=result.get("languages",self.languages)
+            self.models=result.get("models",self.models)
+            self.last_voice=result.get("voice","")
+            source=result.get("source")
+            self.result_local.source=source if source in PC_SOURCES else "pc_system"
+            try:
+                audio=base64.b64decode(result["audio"],validate=True)
+                if not 44<len(audio)<=12_000_000 or audio[:4]!=b"RIFF" or audio[8:12]!=b"WAVE":raise ValueError()
+            except (ValueError,TypeError,KeyError):
+                check_studio();raise VoiceSynthesisFailure("invalid_audio")
+            check_studio();return audio
+        except (OSError,BrokenPipeError):
+            self.close();check_studio();raise VoiceSynthesisFailure("sapi_worker_protocol")
         except Exception:
-            if studio:
-                with self.studio_guard:
-                    if self.studio_preempted:raise StudioRetry("reader priority")
-            raise
+            check_studio();raise
         finally:
             if studio:
                 with self.studio_guard:self.studio_active=False;self.studio_preempted=False
@@ -266,7 +298,7 @@ class BridgeServer(ThreadingHTTPServer):
         self.watches=set()
         self.telemetry_lock=threading.Lock()
         self.booted=time.monotonic()
-        self.telemetry=dict(active=0,neural=0,system=0,fallback=0,failed=0,lastMode=None,lastStatus=None,lastMs=None)
+        self.telemetry=dict(active=0,neural=0,system=0,fallback=0,failed=0,lastMode=None,lastStatus=None,lastMs=None,lastSource=None,lastFailure=None,failureReasons={})
         super().__init__(address, Handler)
         self.palette=palette
         if self.palette is None:
@@ -274,6 +306,7 @@ class BridgeServer(ThreadingHTTPServer):
                 from experimental_neural import NeuralPalette
                 self.palette=NeuralPalette()
             except (ImportError,ValueError,RuntimeError,OSError):self.palette=None
+        self.network_lock=threading.Lock();self.network_stats=dict(udpReplies=0,udpErrors=0,tcpProofs=0,tcpRejected=0)
         self.lifecycle=ConsoleLifecycle(self.shutdown);self.lifecycle.start()
         self.studio=TextStudio(studio_root if studio_root is not None else ROOT/".runtime"/"text-studio",
             self.worker,self.palette,self.reader_busy,self.studio_system)
@@ -297,15 +330,19 @@ class BridgeServer(ThreadingHTTPServer):
         self.slots.release()
         return True
 
+    def record_network(self, kind):
+        with self.network_lock:self.network_stats[kind]+=1
+
     def dashboard_snapshot(self):
-        with self.telemetry_lock:telemetry=dict(self.telemetry)
+        with self.telemetry_lock:telemetry=dict(self.telemetry);telemetry["failureReasons"]=dict(self.telemetry["failureReasons"])
+        with self.network_lock:network=dict(self.network_stats)
         try:stats=self.palette.snapshot() if self.palette else {}
         except (AttributeError,RuntimeError):stats={}
         try:system=self.worker.snapshot()
         except (AttributeError,RuntimeError):system=dict(status="unknown",available=None,queued=0,completed=0,failed=0,lastMs=None)
         return dict(online=True,uptimeSeconds=int(time.monotonic()-self.booted),playback=telemetry,
                     system=system,engines=stats.get("engines",{}),cache=stats.get("cache",{}),
-                    queueLimit=stats.get("queueLimit",24),cloudConfigured=bool(azure_credentials(self.config)),console=self.lifecycle.snapshot())
+                    queueLimit=stats.get("queueLimit",24),network=network,cloudConfigured=bool(azure_credentials(self.config)),console=self.lifecycle.snapshot())
 
     def server_close(self):
         try:
@@ -422,7 +459,30 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,KeyError,UnicodeError):self.reply(400,{"error":"无效工作室请求","code":"invalid_request"})
         except (OSError,RuntimeError):self.reply(503,{"error":"本地工作室暂不可用","code":"unavailable"})
 
+    def locate_voice(self):
+        # Non-sensitive discovery handshake, never an authorization grant.
+        # Bind the challenge to the actual private IPv4/socket endpoint (not caller-supplied Host).
+        # This prevents relaying a valid response to a different host before Bearer authentication.
+        try:
+            if not private_peer(self.client_address[0]) or len(self.path)>256:raise ValueError()
+            parsed=urllib.parse.urlsplit(self.path)
+            fields=urllib.parse.parse_qs(parsed.query,keep_blank_values=True,strict_parsing=True,max_num_fields=2)
+            if set(fields)-{"nonce","id"} or any(len(x)!=1 for x in fields.values()):raise ValueError()
+            nonce=fields.get("nonce",[""])[0];expected=fields.get("id",[""])[0]
+            if not re.fullmatch(r"[a-f0-9]{32}",nonce):raise ValueError()
+            if expected and not re.fullmatch(r"[a-f0-9]{32}",expected):raise ValueError()
+            if expected and expected!=self.server.config["id"]:raise ValueError()
+            host,port=self.connection.getsockname()[:2]
+            if not private_peer(host) or self.headers.get("Host")!=f"{host}:{port}":raise ValueError()
+            proof=voice_locate_proof(self.server.config,nonce,host,port)
+        except (ValueError,OSError,TypeError,UnicodeError):
+            self.server.record_network("tcpRejected");self.reply(403,{"error":"probe rejected"});return
+        self.server.record_network("tcpProofs")
+        self.reply(200,{"service":MARKER,"version":NETWORK_DISCOVERY_VERSION,"nonce":nonce,"id":self.server.config["id"],"host":host,"port":port,"proof":proof})
+
     def do_GET(self):
+        if self.path.startswith("/v1/locate?"):
+            self.locate_voice();return
         if self.path.startswith("/local/studio/"):
             self.studio_action();return
         if self.path == "/" and self.is_local_console():
@@ -437,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"service": MARKER, "id": self.server.config["id"], "voice": "电脑语音",
                              "languages": getattr(self.server.worker, "languages", ["zh-CN", "en-US"]),
                              "models": self.available_models(), "three_voice": bool(getattr(self.server.worker, "three_voice", False)),
-                             "threeVoiceStatus": True,"textStudioVersion":1,"voiceProfileVersion":VOICE_PROFILE_VERSION,"dialogueRulesVersion":DIALOGUE_RULES_VERSION,"voiceProfilesReady":bool(getattr(self.server.palette,"profiles_ready",True)),"threeVoiceProfiles":getattr(self.server.palette,"profiles",{}),"consoleLifecycle":True,"consoleManaged":self.server.lifecycle.snapshot()["managed"],
+                             "threeVoiceStatus": True,"networkDiscoveryVersion":NETWORK_DISCOVERY_VERSION,"playbackReportVersion":PLAYBACK_REPORT_VERSION,"textStudioVersion":1,"voiceProfileVersion":VOICE_PROFILE_VERSION,"dialogueRulesVersion":DIALOGUE_RULES_VERSION,"voiceProfilesReady":bool(getattr(self.server.palette,"profiles_ready",True)),"threeVoiceProfiles":getattr(self.server.palette,"profiles",{}),"consoleLifecycle":True,"consoleManaged":self.server.lifecycle.snapshot()["managed"],
                              "threeVoiceNarrators": list(getattr(self.server.palette, "narrators", ("system",))),
                              "threeVoiceCasts": list(getattr(self.server.palette, "casts", ("system",)))})
         else:
@@ -622,7 +682,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError):
             self.reply(400, {"error": "无效朗读请求"})
             return
-        started=time.monotonic();speaking=self.path=="/v1/speak";succeeded=False;report={"mode":"system","status":"ready"}
+        started=time.monotonic();speaking=self.path=="/v1/speak";succeeded=False;report={"mode":"system","status":"ready"};failure=None;actual_source="pc_system"
         if speaking:
             with self.server.telemetry_lock:self.server.telemetry["active"]+=1
         # Authenticated normal reader work takes precedence over studio-only
@@ -634,12 +694,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             lang = speech_language(text, language)
             def normal(piece):
+                nonlocal actual_source
                 if model == "xiaoxiao_cloud":
                     creds = azure_credentials(self.server.config)
                     if not creds:
                         raise RuntimeError("尚未在电脑端配置云端晓晓 API")
-                    return self.server.cloud.synthesize(piece, rate, pitch, lang, *creds)
-                return self.server.worker.synthesize(piece, rate, pitch, lang, model)
+                    try:audio=self.server.cloud.synthesize(piece,rate,pitch,lang,*creds)
+                    except Exception as e:raise VoiceSynthesisFailure("cloud_unavailable") from e
+                    actual_source="pc_xiaoxiao_cloud";return audio
+                audio=self.server.worker.synthesize(piece,rate,pitch,lang,model)
+                source_fn=getattr(self.server.worker,"source_for_thread",None)
+                actual_source=source_fn() if source_fn else "pc_system"
+                if actual_source not in PC_SOURCES:actual_source="pc_system"
+                return audio
             possible=(three and lang=="zh-CN" and model!="nanami" and getattr(self.server.worker,"three_voice",False)
                       and narrator_preset in getattr(self.server.palette,"narrators",("system",))
                       and cast_preset in getattr(self.server.palette,"casts",("system",)))
@@ -656,9 +723,13 @@ class Handler(BaseHTTPRequestHandler):
                 audio = normal(text)
                 if three and (narrator_preset,cast_preset)!=("system","system"):
                     report.update(mode="fallback",status="unavailable")
-            self.reply(200,audio,"audio/wav",headers={"X-InkReader-Voice-Mode":report["mode"],"X-InkReader-Voice-Status":report["status"]});succeeded=True
+            actual_source="pc_neural" if report["mode"]=="neural" else (report.get("source") or actual_source)
+            if actual_source not in PC_SOURCES:actual_source="pc_system"
+            self.reply(200,audio,"audio/wav",headers={"X-InkReader-Voice-Mode":report["mode"],"X-InkReader-Voice-Status":report["status"],"X-InkReader-Voice-Source":actual_source});succeeded=True
+        except VoiceSynthesisFailure as e:
+            failure=e.code;self.reply(503,{"error":"电脑语音暂不可用","code":failure})
         except Exception:
-            self.reply(503, {"error": "电脑语音暂不可用"})
+            failure="bridge_unavailable";self.reply(503,{"error":"电脑语音暂不可用","code":failure})
         finally:
             if speaking:
                 with self.server.telemetry_lock:
@@ -666,27 +737,41 @@ class Handler(BaseHTTPRequestHandler):
                     stats["active"]-=1
                     stats[report["mode"] if succeeded else "failed"]+=1
                     stats["lastMode"]=report["mode"] if succeeded else "failed"
+                    if succeeded:stats["lastSource"]=actual_source
+                    else:
+                        stats["lastFailure"]=failure
+                        reasons=stats["failureReasons"];reasons[failure]=reasons.get(failure,0)+1
                     stats["lastStatus"]=report["status"] if succeeded else "unavailable"
                     stats["lastMs"]=round((time.monotonic()-started)*1000)
 
 
-def discover(config, stop, port=HTTP_PORT):
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-        udp.bind(("0.0.0.0", DISCOVERY_PORT))
-        udp.settimeout(1)
-        while not stop.is_set():
-            try:
-                data, peer = udp.recvfrom(1024)
-                request = json.loads(data)
-                if not isinstance(request, dict):
-                    continue
-                nonce = request.get("nonce", "")
-                if not private_peer(peer[0]) or request.get("service") != MARKER or not isinstance(nonce, str) or len(nonce) != 32:
-                    continue
-                reply = {"service": MARKER, "nonce": nonce, "id": config["id"], "port": port}
-                udp.sendto(json.dumps(reply).encode(), peer)
-            except (socket.timeout, ValueError, UnicodeError):
-                continue
+def discover(config, stop, port=HTTP_PORT, diagnostic=None, discovery_port=DISCOVERY_PORT):
+    # Remain bound to wildcard through Wi-Fi/phone hotspot address changes. Windows
+    # can raise transient UDP errors when the route changes; the discovery worker
+    # must recover without restarting the active synthesis service.
+    while not stop.is_set():
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                udp.bind(("0.0.0.0", discovery_port))
+                udp.settimeout(1)
+                while not stop.is_set():
+                    try:
+                        data, peer = udp.recvfrom(1024)
+                        request = json.loads(data)
+                        if not isinstance(request,dict):continue
+                        nonce=request.get("nonce","")
+                        if not private_peer(peer[0]) or request.get("service")!=MARKER or not isinstance(nonce,str) or not re.fullmatch(r"[a-fA-F0-9]{32}",nonce):
+                            continue
+                        reply={"service":MARKER,"nonce":nonce,"id":config["id"],"port":port,"discoveryVersion":NETWORK_DISCOVERY_VERSION}
+                        udp.sendto(json.dumps(reply).encode(),peer)
+                        if diagnostic:diagnostic("udpReplies")
+                    except (socket.timeout,ValueError,UnicodeError):continue
+                    except OSError:
+                        if diagnostic:diagnostic("udpErrors")
+                        if stop.wait(.2):return
+        except OSError:
+            if diagnostic:diagnostic("udpErrors")
+            if stop.wait(1):return
 
 
 def bind_bridge_server(config, worker, preferred_port=None):
@@ -722,7 +807,7 @@ def main():
     if args.managed_console:server.lifecycle.claim()
     port_file.write_text(str(server.server_port), encoding="utf-8")
     stop = threading.Event()
-    discovery=threading.Thread(target=discover, args=(config, stop, server.server_port), daemon=True)
+    discovery=threading.Thread(target=discover, args=(config, stop, server.server_port, server.record_network), daemon=True)
     discovery.start()
 
     def warmup():

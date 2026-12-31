@@ -88,6 +88,8 @@
     <string name="sheets_tts_from_chapter">章の先頭から</string>
     <string name="sheets_tts_rate">速度 · %1$sx</string>
     <string name="sheets_tts_pitch">ピッチ · %1$s</string>
+    <string name="sheets_tts_reset_rate">速度を既定値に戻す</string>
+    <string name="sheets_tts_reset_pitch">ピッチを既定値に戻す</string>
     <string name="sheets_tts_timer">タイマー停止</string>
     <string name="sheets_tts_sleep_off">無制限</string>
     <string name="sheets_tts_sleep_15">15 分</string>

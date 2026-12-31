@@ -216,4 +216,5 @@ def synthesize(worker, text, before, after, rate, pitch, language, narrator, nor
     out=io.BytesIO()
     with wave.open(out,"wb") as w:
         w.setparams((*params[:3],0,params[3],"not compressed"));w.writeframes(b"".join(chunks))
+    if report is not None and not hits and any(role!="narrator" for role,_ in parts):report["source"]="pc_system_multivoice"
     return out.getvalue()

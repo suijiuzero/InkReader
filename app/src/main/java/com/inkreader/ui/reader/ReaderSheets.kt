@@ -86,6 +86,7 @@ import com.inkreader.ui.component.InkButton
 import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.component.SectionLabel
+import com.inkreader.ui.component.VoiceParameterReset
 import com.inkreader.ui.component.formatChapterReadMeta
 import com.inkreader.ui.theme.InkType
 import com.inkreader.ui.theme.LocalInkPalette
@@ -1150,11 +1151,11 @@ fun TtsSheet(
                         color = p.accent
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(when {
-                        state.threeVoicePlaying -> "多人声"
-                        state.computerVoice -> "电脑语音 · ${state.computerModel}"
-                        else -> "手机语音"
-                    }, style = InkType.Caption, color = p.textSecondary)
+                    Text(playbackVoiceLabel(state), style = InkType.Caption, color = p.textSecondary)
+                    if (state.actualVoiceLabel.isNotBlank() && state.actualVoiceDetail.isNotBlank()) {
+                        Text(state.actualVoiceDetail, style = InkType.Caption, color = p.textSecondary,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                     Text(
                         text = state.chapterTitle,
                         fontFamily = FontFamily.SansSerif,
@@ -1197,19 +1198,33 @@ fun TtsSheet(
                 selected = fromPageStart
             ) { fromPageStart = it }
 
-            SectionLabel(stringResource(R.string.sheets_tts_rate, String.format("%.1f", rate)))
-            InkSlider(0.5f, 2.5f, rate) { v ->
+            val updateRate: (Float) -> Unit = { v ->
                 rate = v
                 session.updatePrefs({ it.copy(ttsRate = v) })
                 if (active) onRate(v, pitch)
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.sheets_tts_rate, String.format("%.1f", rate)),
+                    Modifier.weight(1f, fill = false), style = InkType.SectionLabel, color = p.textFaint,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                VoiceParameterReset(stringResource(R.string.sheets_tts_reset_rate),
+                    { if (rate != 1f) updateRate(1f) }, iconSize = 13)
+            }
+            InkSlider(0.5f, 2.5f, rate, onValueChange = updateRate)
 
-            SectionLabel(stringResource(R.string.sheets_tts_pitch, String.format("%.1f", pitch)))
-            InkSlider(0.5f, 2f, pitch) { v ->
+            val updatePitch: (Float) -> Unit = { v ->
                 pitch = v
                 session.updatePrefs({ it.copy(ttsPitch = v) })
                 if (active) onRate(rate, v)
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.sheets_tts_pitch, String.format("%.1f", pitch)),
+                    Modifier.weight(1f, fill = false), style = InkType.SectionLabel, color = p.textFaint,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                VoiceParameterReset(stringResource(R.string.sheets_tts_reset_pitch),
+                    { if (pitch != 1f) updatePitch(1f) }, iconSize = 13)
+            }
+            InkSlider(0.5f, 2f, pitch, onValueChange = updatePitch)
 
             SectionLabel(stringResource(R.string.sheets_tts_timer))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {

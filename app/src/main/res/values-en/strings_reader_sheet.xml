@@ -92,6 +92,8 @@
     <string name="sheets_tts_from_chapter">From chapter start</string>
     <string name="sheets_tts_rate">Speed · %1$sx</string>
     <string name="sheets_tts_pitch">Pitch · %1$s</string>
+    <string name="sheets_tts_reset_rate">Reset speed to default</string>
+    <string name="sheets_tts_reset_pitch">Reset pitch to default</string>
     <string name="sheets_tts_timer">Sleep timer</string>
     <string name="sheets_tts_sleep_off">Off</string>
     <string name="sheets_tts_sleep_15">15 min</string>

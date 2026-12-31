@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -152,11 +153,7 @@ fun ListeningPage(state: TtsState, collapse: () -> Unit, read: () -> Unit) {
         state.sleepMode == SleepMode.CHAPTER_END -> "章末"
         else -> "定时"
     }
-    val voiceLabel = when {
-        state.threeVoicePlaying -> "多人声"
-        state.computerVoice -> state.computerModel.ifBlank { "电脑语音" }
-        else -> "系统语音"
-    }
+    val voiceLabel = com.inkreader.ui.reader.playbackVoiceLabel(state)
     val speedLabel = "%.1f ×".format(state.rate)
     val open: (String) -> Unit = { sheet = it }
     @Composable fun Header() {
@@ -241,7 +238,12 @@ fun ListeningPage(state: TtsState, collapse: () -> Unit, read: () -> Unit) {
                 state.sleepRemainingMs > 0 -> "剩余$timer"
                 else -> state.sleepMode.label()
             }
-            val voiceStatus = if (state.threeVoicePlaying || state.computerVoice) voiceLabel else if (state.threeVoiceStatus.isNotBlank()) "单声回退" else null
+            val voiceStatus = voiceLabel
+            if (state.actualVoiceLabel.isNotBlank() && state.actualVoiceDetail.isNotBlank()) {
+                Text(state.actualVoiceDetail, Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = ink.copy(alpha = .72f), fontSize = 11.sp, lineHeight = 15.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             val speedStatus = if (kotlin.math.abs(state.rate - 1f) > .01f || kotlin.math.abs(state.pitch - 1f) > .01f)
                 "$speedLabel · 音调 ${"%.1f".format(state.pitch)}" else null
             ListeningToolRow(listOf(
@@ -350,9 +352,9 @@ fun ListeningPage(state: TtsState, collapse: () -> Unit, read: () -> Unit) {
                         val commit = { TtsService.setVoice(ctx, rate, pitch) }
                         ListeningSection("朗读参数")
                         PrefGroup {
-                            VoiceSlider("语速", rate, .5f..2.5f, 19, " ×", { rate = it }, commit)
+                            VoiceSlider("语速", rate, .5f..2.5f, 19, " ×", stringResource(R.string.sheets_tts_reset_rate), { rate = it }, commit)
                             ListeningRule()
-                            VoiceSlider("音调", pitch, .5f..2f, 14, "", { pitch = it }, commit)
+                            VoiceSlider("音调", pitch, .5f..2f, 14, "", stringResource(R.string.sheets_tts_reset_pitch), { pitch = it }, commit)
                         }
                     }
                 }

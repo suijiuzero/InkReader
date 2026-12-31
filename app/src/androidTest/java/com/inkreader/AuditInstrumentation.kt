@@ -48,6 +48,9 @@ class AuditInstrumentation : Instrumentation() {
     override fun onCreate(arguments: Bundle?) { auditArguments = arguments; super.onCreate(arguments); start() }
 
     override fun onStart() {
+        if (auditArguments?.getString("voicePagePlayback") == "true") {
+            VoicePagePlaybackChecks.run(this); return
+        }
         if (auditArguments?.getString("listeningPage") == "true" || auditArguments?.getString("voiceSettingsOnly") == "true") {
             ComputerVoiceServiceChecks.run(this, listeningPage = true, screenshots = auditArguments?.getString("screenshots") == "true",
                 dark = auditArguments?.getString("dark") == "true", voiceSettingsOnly = auditArguments?.getString("voiceSettingsOnly") == "true")
