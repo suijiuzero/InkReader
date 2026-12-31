@@ -16,6 +16,7 @@ import threading
 import time
 from console_page import render_console
 from console_lifecycle import ConsoleLifecycle,SESSION_ID
+from text_studio import TextStudio,StudioError,StudioRetry
 from voice_profiles import ROWS,normalize_choices
 from local_reference_adapter import candidate_gender
 VOICE_PROFILE_VERSION=3
@@ -136,6 +137,7 @@ class SapiWorker:
         self.models = ["auto", "xiaoxiao"]
         self.last_voice = ""
         self.three_voice = False
+        self.studio_guard=threading.RLock();self.studio_active=False;self.studio_preempted=False
         self.stat_lock=threading.Lock();self.stats=dict(requests=0,completed=0,failed=0,active=0,lastMs=None,lastOK=None)
 
     def close(self):
@@ -169,22 +171,50 @@ class SapiWorker:
         return dict(status=status,available=stats["lastOK"] is True,running=active,queued=max(0,stats["active"]-int(active)),
                     completed=stats["completed"],failed=stats["failed"],lastMs=stats["lastMs"])
 
-    def synthesize(self,text,rate,pitch,language="auto",model="auto"):
+    def preempt_studio(self):
+        # Only terminate the owned SAPI helper while it is processing a
+        # studio request. The normal reader's same helper is never targeted.
+        with self.studio_guard:
+            if not self.studio_active:return
+            self.studio_preempted=True
+            p=self.process
+            if p is not None and p.poll() is None:
+                try:p.kill()
+                except OSError:pass
+
+    def studio_recipe(self,voice):
+        import hashlib
+        if voice not in self.models and not (voice in ("three_male","three_female") and self.three_voice):
+            raise ValueError("studio system voice unavailable")
+        raw=(ROOT/"SapiWorker.ps1").read_bytes()
+        # Bind exact adapter program and explicit requested installed voice.
+        return hashlib.sha256(raw+b"\0"+voice.encode("utf8")).hexdigest()
+
+    def synthesize_studio(self,text,rate,pitch,language="auto",model="auto"):
+        return self.synthesize(text,rate,pitch,language,model,studio=True)
+
+    def synthesize(self,text,rate,pitch,language="auto",model="auto",studio=False):
         began=time.monotonic();ok=False
         with self.stat_lock:self.stats["requests"]+=1;self.stats["active"]+=1
         try:
-            data=self._synthesize(text,rate,pitch,language,model);ok=True;return data
+            data=self._synthesize(text,rate,pitch,language,model,studio);ok=True;return data
         finally:
             with self.stat_lock:
                 self.stats["active"]-=1;self.stats["completed" if ok else "failed"]+=1
                 self.stats["lastOK"]=ok;self.stats["lastMs"]=round((time.monotonic()-began)*1000)
 
-    def _synthesize(self, text, rate, pitch, language="auto", model="auto"):
-        if not self.lock.acquire(timeout=2):
+    def _synthesize(self, text, rate, pitch, language="auto", model="auto",studio=False):
+        if not self.lock.acquire(timeout=.05 if studio else 2):
+            if studio:raise StudioRetry("reader priority")
             raise TimeoutError("语音服务忙，请稍后重试")
+        if studio:
+            with self.studio_guard:self.studio_active=True;self.studio_preempted=False
         try:
             if self.process is None or self.process.poll() is not None:
                 self._start()
+            if studio:
+                with self.studio_guard:
+                    if self.studio_preempted:raise StudioRetry("reader priority")
             self.process.stdin.write(json.dumps({"text": text, "rate": rate, "pitch": pitch,
                                                  "language": speech_language(text, language), "model": model}) + "\n")
             self.process.stdin.flush()
@@ -199,11 +229,24 @@ class SapiWorker:
                 audio = base64.b64decode(result["audio"], validate=True)
                 if not 44 < len(audio) <= 12_000_000 or audio[:4] != b"RIFF":
                     raise ValueError("无效音频")
+                if studio:
+                    with self.studio_guard:
+                        if self.studio_preempted:raise StudioRetry("reader priority")
                 return audio
             except Exception:
                 self.close()
+                if studio:
+                    with self.studio_guard:
+                        if self.studio_preempted:raise StudioRetry("reader priority")
                 raise
+        except Exception:
+            if studio:
+                with self.studio_guard:
+                    if self.studio_preempted:raise StudioRetry("reader priority")
+            raise
         finally:
+            if studio:
+                with self.studio_guard:self.studio_active=False;self.studio_preempted=False
             self.lock.release()
 
 
@@ -211,7 +254,7 @@ class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 8
 
-    def __init__(self, address, config, worker, cloud=None, palette=None):
+    def __init__(self, address, config, worker, cloud=None, palette=None, studio_root=None):
         self.config = config
         self.worker = worker
         self.cloud = cloud or AzureCloudSynthesizer()
@@ -232,6 +275,19 @@ class BridgeServer(ThreadingHTTPServer):
                 self.palette=NeuralPalette()
             except (ImportError,ValueError,RuntimeError,OSError):self.palette=None
         self.lifecycle=ConsoleLifecycle(self.shutdown);self.lifecycle.start()
+        self.studio=TextStudio(studio_root if studio_root is not None else ROOT/".runtime"/"text-studio",
+            self.worker,self.palette,self.reader_busy,self.studio_system)
+
+    def reader_busy(self):
+        with self.telemetry_lock:return self.telemetry["active"]>0
+
+    def studio_system(self,text,rate,pitch,voice):
+        # Explicit local model only. Never send text to Azure or substitute
+        # a different engine when the selected voice is unavailable.
+        lang="ja-JP" if voice=="nanami" else "zh-CN" if voice in ("xiaoxiao","three_male","three_female") else speech_language(text,"auto")
+        if voice not in ("auto","xiaoxiao","nanami","three_male","three_female"):raise ValueError("invalid studio system voice")
+        selected=getattr(self.worker,"synthesize_studio",self.worker.synthesize)
+        return selected(text,rate,pitch,lang,voice)
 
     def promote_watch(self,request):
         # Only authenticated local watch streams enter these separate slots,
@@ -254,6 +310,7 @@ class BridgeServer(ThreadingHTTPServer):
     def server_close(self):
         try:
             if getattr(self,"lifecycle",None):self.lifecycle.close()
+            if getattr(self,"studio",None):self.studio.close()
             if getattr(self,"palette",None):self.palette.close()
         finally:super().server_close()
 
@@ -313,20 +370,74 @@ class Handler(BaseHTTPRequestHandler):
             models.append("xiaoxiao_cloud")
         return models
 
+    def studio_authorized(self):
+        if not self.is_local_console():return False
+        token=self.headers.get("X-InkReader-Console","")
+        sid=self.headers.get("X-InkReader-Session","")
+        if not hmac.compare_digest(token.encode("utf8"),self.server.console_token.encode("utf8")) or not SESSION_ID.fullmatch(sid):return False
+        life=self.server.lifecycle
+        with life.lock:return sid in life.sessions and not life.ending
+
+    def studio_action(self,post=False):
+        if not self.studio_authorized():
+            self.reply(403,{"error":"需要已注册的本机控制台","code":"unauthorized"});return
+        try:
+            parsed=urllib.parse.urlsplit(self.path);operation=parsed.path.rsplit("/",1)[-1]
+            studio=self.server.studio
+            if post:
+                length=int(self.headers.get("Content-Length","0"))
+                if not 0<length<=120000:raise StudioError("请求过大或无效")
+                body=json.loads(self.rfile.read(length))
+                if not isinstance(body,dict):raise StudioError("无效请求")
+                if operation=="create":data=studio.create(body);status=202
+                elif operation=="cancel":data=studio.cancel(body.get("id"));status=200
+                elif operation=="resume":data=studio.resume(body.get("id"));status=202
+                elif operation=="delete":data=studio.delete(body.get("id"));status=200
+                else:raise StudioError("未知操作","not_found",404)
+                self.reply(status,data);return
+            query=urllib.parse.parse_qs(parsed.query,keep_blank_values=True,max_num_fields=4)
+            id=query.get("id",[None])[0]
+            if operation=="capabilities":data=studio.capabilities()
+            elif operation=="list":data=studio.listing()
+            elif operation=="detail":data=studio.detail(id)
+            elif operation=="status":data=studio.status(id)
+            elif operation=="audio":
+                fmt=query.get("format",["wav"])[0]
+                f,size,mime=studio.audio_file(id,fmt)
+                with f:
+                    self.send_response(200);self.send_header("Content-Type",mime);self.send_header("Content-Length",str(size))
+                    self.send_header("Cache-Control","no-store");self.send_header("Connection","close")
+                    self.send_header("Content-Disposition","inline; filename=inkreader-studio."+fmt)
+                    self.end_headers()
+                    try:
+                        while True:
+                            chunk=f.read(65536)
+                            if not chunk:break
+                            self.wfile.write(chunk)
+                    except (OSError,ConnectionError):pass
+                return
+            else:raise StudioError("未知操作","not_found",404)
+            self.reply(200,data)
+        except StudioError as e:self.reply(e.status,{"error":str(e),"code":e.code})
+        except (ValueError,TypeError,KeyError,UnicodeError):self.reply(400,{"error":"无效工作室请求","code":"invalid_request"})
+        except (OSError,RuntimeError):self.reply(503,{"error":"本地工作室暂不可用","code":"unavailable"})
+
     def do_GET(self):
+        if self.path.startswith("/local/studio/"):
+            self.studio_action();return
         if self.path == "/" and self.is_local_console():
             creds=azure_credentials(self.server.config)
             page=render_console(self.server.console_token,bool(creds),
                                 (self.server.config.get("azure_region") or "").strip(),
                                 (self.server.config.get("azure_style") or "").strip(),AZURE_STYLES)
-            self.reply(200,page.encode("utf-8"),"text/html; charset=utf-8",headers={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"})
+            self.reply(200,page.encode("utf-8"),"text/html; charset=utf-8",headers={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"})
         elif self.path=="/local/status" and self.is_local_console():
             self.reply(200,self.server.dashboard_snapshot())
         elif self.path == "/v1/health" and self.authorized():
             self.reply(200, {"service": MARKER, "id": self.server.config["id"], "voice": "电脑语音",
                              "languages": getattr(self.server.worker, "languages", ["zh-CN", "en-US"]),
                              "models": self.available_models(), "three_voice": bool(getattr(self.server.worker, "three_voice", False)),
-                             "threeVoiceStatus": True,"voiceProfileVersion":VOICE_PROFILE_VERSION,"dialogueRulesVersion":DIALOGUE_RULES_VERSION,"voiceProfilesReady":bool(getattr(self.server.palette,"profiles_ready",True)),"threeVoiceProfiles":getattr(self.server.palette,"profiles",{}),"consoleLifecycle":True,"consoleManaged":self.server.lifecycle.snapshot()["managed"],
+                             "threeVoiceStatus": True,"textStudioVersion":1,"voiceProfileVersion":VOICE_PROFILE_VERSION,"dialogueRulesVersion":DIALOGUE_RULES_VERSION,"voiceProfilesReady":bool(getattr(self.server.palette,"profiles_ready",True)),"threeVoiceProfiles":getattr(self.server.palette,"profiles",{}),"consoleLifecycle":True,"consoleManaged":self.server.lifecycle.snapshot()["managed"],
                              "threeVoiceNarrators": list(getattr(self.server.palette, "narrators", ("system",))),
                              "threeVoiceCasts": list(getattr(self.server.palette, "casts", ("system",)))})
         else:
@@ -389,6 +500,8 @@ class Handler(BaseHTTPRequestHandler):
             life.leave(sid,generation)
 
     def do_POST(self):
+        if self.path.startswith("/local/studio/"):
+            self.studio_action(post=True);return
         if self.path.startswith("/local/console/"):
             self.local_console_action();return
         if self.path=="/local/pair-code":
@@ -512,6 +625,12 @@ class Handler(BaseHTTPRequestHandler):
         started=time.monotonic();speaking=self.path=="/v1/speak";succeeded=False;report={"mode":"system","status":"ready"}
         if speaking:
             with self.server.telemetry_lock:self.server.telemetry["active"]+=1
+        # Authenticated normal reader work takes precedence over studio-only
+        # jobs, and may cancel only an owned studio operation.
+        try:
+            if getattr(self.server.palette,"preempt_studio",None):self.server.palette.preempt_studio()
+            if speaking and getattr(self.server.worker,"preempt_studio",None):self.server.worker.preempt_studio()
+        except (RuntimeError,ValueError,OSError):pass
         try:
             lang = speech_language(text, language)
             def normal(piece):

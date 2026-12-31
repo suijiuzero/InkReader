@@ -71,6 +71,7 @@ class NeuralPalette:
         self.cv=threading.Condition()
         self.stopped=threading.Event()
         self.pending=OrderedDict();self.ready=OrderedDict();self.failed={}
+        self._studio_keys=set();self._studio_cancelled=set()
         self.inflight=set();self.total=0;self._available=()
         self._active=None
         self._unconfirmed=None
@@ -116,7 +117,7 @@ class NeuralPalette:
         return self._previews.get((engine,voice)),'local-verified-original'
 
     def _recipe(self,registry,en,voice_id,batch):
-        if en=='cosy' and local_refs.candidate_gender(voice_id):
+        if en=='cosy' and local_refs.is_local_voice(voice_id):
             e=self._local_refs.get(voice_id)
             if not e or not e.ready:raise ValueError('local research voice not verified')
             original=getattr(e,'base_entry',e)
@@ -128,7 +129,7 @@ class NeuralPalette:
 
     def _render(self,key,piece):
         raw=_wav(piece,key[3],key[4])
-        if key[1]=='cosy' and local_refs.candidate_gender(key[5]):
+        if key[1]=='cosy' and local_refs.is_local_voice(key[5]):
             e=self._local_refs.get(key[5])
             if not e or not e.ready:raise ValueError('obsolete local voice render version')
             gain=getattr(e,'gain_milli',1000)
@@ -173,11 +174,15 @@ class NeuralPalette:
             if dsp:self._dsp_slots.release()
             self._disk_slots.release()
 
-    def _request(self,semantic,preset,text,rate,pitch,enqueue,voice_id=None):
+    def _request(self,semantic,preset,text,rate,pitch,enqueue,voice_id=None,studio=False):
         key=self._key(semantic,preset,text,rate,pitch,voice_id)
         if key is None:return None,'unavailable',0
         with self.cv:
             if self.stopped.is_set():return None,'unavailable',0
+            if not studio:
+                # The original reader may independently request the identical
+                # content. Promote it, so studio cancellation cannot abort it.
+                self._studio_keys.discard(key);self._studio_cancelled.discard(key)
             if key in self.ready:
                 self.ready.move_to_end(key)
                 self.metrics[preset]['hits']+=1
@@ -187,6 +192,7 @@ class NeuralPalette:
             with self.cv:
                 if self.stopped.is_set():return None,'unavailable',0
                 self.pending.pop(key,None)
+                if key not in self.inflight:self._studio_keys.discard(key);self._studio_cancelled.discard(key)
                 self._publish(key,disk)
                 self.metrics[preset]['hits']+=1
                 self.metrics[preset]['diskHits']+=1
@@ -194,6 +200,8 @@ class NeuralPalette:
         with self.cv:
             # The background worker may have completed while we read disk.
             if self.stopped.is_set():return None,'unavailable',0
+            if not studio:
+                self._studio_keys.discard(key);self._studio_cancelled.discard(key)
             if key in self.ready:
                 self.ready.move_to_end(key)
                 self.metrics[preset]['hits']+=1
@@ -208,6 +216,14 @@ class NeuralPalette:
                 self.pending.pop(key,None)
                 if not enqueue:return None,'deferred',1000
             if not enqueue:return None,'deferred',1000
+            if studio:
+                self._studio_keys.intersection_update(set(self.pending)|self.inflight)
+                self._studio_cancelled.intersection_update(self._studio_keys)
+                # Never enqueue behind or in parallel with reader work.
+                if any(k not in self._studio_keys for k in self.pending) or any(k not in self._studio_keys for k in self.inflight):
+                    return None,'reader_busy',1000
+                if self._studio_keys and key not in self._studio_keys:return None,'reader_busy',1000
+                self._studio_keys.add(key);self._studio_cancelled.discard(key)
             self.failed.pop(key,None)
             self.pending[key]=now
             # Keep latest context on overflow; expired queued work cannot
@@ -215,6 +231,7 @@ class NeuralPalette:
             while len(self.pending)>24:
                 old,_=self.pending.popitem(last=False)
                 self.metrics[old[1]]['evicted']+=1
+                self._studio_keys.discard(old);self._studio_cancelled.discard(old)
             self.cv.notify()
             return None,'queued',700
 
@@ -229,6 +246,38 @@ class NeuralPalette:
     def piece_status(self,semantic,preset,text,rate,pitch,enqueue=False,voice_id=None):
         _,status,retry=self._request(semantic,preset,text,rate,pitch,enqueue,voice_id)
         return status,retry
+
+    def studio_recipe(self,preset,voice_id):
+        # Exact runtime/model/voice recipe identity for durable studio resume.
+        key=self._key("narrator",preset,"本地语音",1,1,voice_id)
+        if key is None:raise ValueError("studio voice unavailable")
+        voice,model,settings=self._recipe(self._registry,preset,voice_id,1)
+        import hashlib,json
+        return hashlib.sha256(json.dumps(dict(engine=preset,wireVoice=voice_id,voice=voice,model=model,settings=settings),
+            sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf8")).hexdigest()
+
+    def studio_piece(self,preset,text,rate,pitch,voice_id):
+        return self._request("narrator",preset,text,rate,pitch,True,voice_id,studio=True)
+
+    def cancel_studio_piece(self,preset,text,rate,pitch,voice_id):
+        key=self._key("narrator",preset,text,rate,pitch,voice_id)
+        if key is None:return
+        with self.cv:
+            if key not in self._studio_keys:return
+            if key in self.inflight:self._studio_cancelled.add(key)
+            else:
+                self.pending.pop(key,None);self._studio_keys.discard(key);self._studio_cancelled.discard(key)
+            self.cv.notify_all()
+
+    def preempt_studio(self):
+        """Called only by authenticated original reading requests. Never
+        cancel ordinary work, even if it was originally identical studio PCM."""
+        with self.cv:
+            for key in tuple(self._studio_keys):
+                if key in self.inflight:self._studio_cancelled.add(key)
+                else:
+                    self.pending.pop(key,None);self._studio_keys.discard(key);self._studio_cancelled.discard(key)
+            self.cv.notify_all()
 
     def snapshot(self):
         """Numeric, role-free, manuscript-free local dashboard snapshot."""
@@ -367,7 +416,7 @@ class NeuralPalette:
                     # A gain revision is a new selected output voice. Never
                     # let old unadjusted rendered bytes survive as a new hit.
                     def stale(k):
-                        return k[1]=='cosy' and local_refs.candidate_gender(k[5]) and k[5] not in refs
+                        return k[1]=='cosy' and local_refs.is_local_voice(k[5]) and k[5] not in refs
                     for k in tuple(self.pending):
                         if stale(k):self.pending.pop(k,None)
                     for k in tuple(self.ready):
@@ -395,12 +444,14 @@ class NeuralPalette:
                 for k,t in tuple(self.pending.items()):
                     if now-t>120:
                         self.pending.pop(k);self.metrics[k[1]]['evicted']+=1
+                        self._studio_keys.discard(k);self._studio_cancelled.discard(k)
                 if not self.pending:continue
-                first=next(iter(self.pending)); engine=first[1]
+                first=next((k for k in self.pending if k not in self._studio_keys),next(iter(self.pending))); engine=first[1]
+                studio_batch=first in self._studio_keys
                 batch=4 if engine=='qwen' and first[0]!='narrator' else 1
-                use_local=engine=='cosy' and local_refs.candidate_gender(first[5]) is not None
-                keys=[k for k in self.pending if k[1]==engine and (4 if engine=='qwen' and k[0]!='narrator' else 1)==batch
-                      and ((engine=='cosy' and local_refs.candidate_gender(k[5]) is not None)==use_local)][:4]
+                use_local=engine=='cosy' and local_refs.is_local_voice(first[5])
+                keys=[k for k in self.pending if (k in self._studio_keys)==studio_batch and k[1]==engine and (4 if engine=='qwen' and k[0]!='narrator' else 1)==batch
+                      and ((engine=='cosy' and local_refs.is_local_voice(k[5]))==use_local)][:1 if studio_batch else 4]
                 for k in keys:self.pending.pop(k);self.inflight.add(k)
             started=time.monotonic();guard_failed=False;guard_reason=None
             try:
@@ -443,6 +494,10 @@ class NeuralPalette:
                         deadline=int(time.time())+180
                         def launch(path):
                             nonlocal guard_failed,guard_reason
+                            with self.cv:
+                                aborted=studio_batch and all(k in self._studio_keys and k in self._studio_cancelled for k in keys)
+                            if aborted:
+                                guard_failed=True;guard_reason="playback_priority";raise OSError('studio preempted')
                             if self.stopped.is_set() or memory_available()<6400:
                                 guard_failed=True;guard_reason="service_closing" if self.stopped.is_set() else "ram_low_start";raise OSError('RAM startup guard')
                             # Second read after the lease is held and before Popen.
@@ -461,6 +516,10 @@ class NeuralPalette:
                         # child and preserves the lease if exit is unconfirmed.
                         def cancelled():
                             nonlocal guard_failed,guard_reason
+                            with self.cv:
+                                abort_studio=studio_batch and all(k in self._studio_keys and k in self._studio_cancelled for k in keys)
+                            if abort_studio:
+                                guard_failed=True;guard_reason="playback_priority";return True
                             if self.stopped.is_set() or memory_available()<2200:
                                 guard_failed=True;guard_reason="service_closing" if self.stopped.is_set() else "ram_low_runtime"
                                 return True
@@ -485,7 +544,7 @@ class NeuralPalette:
                 with self.cv:self.metrics[engine]['lastMs']=round((time.monotonic()-started)*1000)
                 for k in keys:
                     with self.cv:
-                        made=k in self.ready;self.inflight.discard(k)
+                        made=k in self.ready;self.inflight.discard(k);self._studio_keys.discard(k);self._studio_cancelled.discard(k)
                         if not made:
                             all_ready=False;self.metrics[engine]['deferred' if guard_failed else 'failed']+=1
                     if not made:self._retry(k)

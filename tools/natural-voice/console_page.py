@@ -1,9 +1,13 @@
 """Dependency-free local desktop voice console. No source data or credentials in status."""
 from html import escape
+from text_studio_page import STUDIO_CSS, STUDIO_TABS, STUDIO_HTML, STUDIO_WAVEFORM_JS, STUDIO_JS
 
 def render_console(csrf,configured,region,style,styles):
     options="".join(f'<option value="{escape(s,quote=True)}"{" selected" if s==style else ""}>{escape(s or "默认标准")}</option>' for s in styles)
-    return PAGE.replace("@CSRF@",escape(csrf,quote=True)).replace("@REGION@",escape(region,quote=True)).replace("@OPTIONS@",options).replace("@CONFIGURED@","已配置" if configured else "未配置")
+    return (PAGE.replace("@CSRF@",escape(csrf,quote=True)).replace("@REGION@",escape(region,quote=True))
+            .replace("@OPTIONS@",options).replace("@CONFIGURED@","已配置" if configured else "未配置")
+            .replace("@STUDIO_CSS@",STUDIO_CSS).replace("@STUDIO_TABS@",STUDIO_TABS)
+            .replace("@STUDIO_HTML@",STUDIO_HTML).replace("@STUDIO_JS@",STUDIO_WAVEFORM_JS+STUDIO_JS))
 
 PAGE=r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light"><title>墨阅 · 电脑语音控制台</title>
@@ -18,9 +22,12 @@ PAGE=r"""<!doctype html>
 details.settings{margin-top:14px;padding:0}summary{cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:19px 23px;font-weight:600;list-style:none}summary::-webkit-details-marker{display:none}summary::after{content:"+";font-size:21px;font-weight:400;color:#848d83}details[open] summary::after{content:"−"}.settings-inner{padding:0 23px 22px}.settings-inner p{margin-top:0}.input-grid{display:grid;grid-template-columns:1.6fr .8fr .8fr;gap:11px;margin-top:15px}.input-grid label{display:block;font-size:12px;color:#747d71;margin-bottom:5px}.input-grid input,.input-grid select{height:42px;width:100%;min-width:0;border:1px solid #dde2d9;border-radius:9px;padding:8px 10px;color:#283329;background:white}.form-actions{display:flex;gap:9px;margin-top:13px}.danger{color:#a64d48}.foot{display:flex;justify-content:space-between;gap:15px;align-items:center;margin-top:24px;color:#858e83;font-size:11px}.status-alert{font-size:12px;color:#a64d48;margin-top:4px;min-height:18px}.lifecycle{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:14px;padding-top:13px;border-top:1px solid #edf0e9}.lifecycle span{font-size:12px;color:#667564}.lifecycle .btn{flex-shrink:0}
 @media(max-width:900px){.shell{padding:20px 22px 35px}.engines{grid-template-columns:repeat(2,minmax(0,1fr))}.engines .engine:first-child{grid-column:1/-1}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.lower{grid-template-columns:1fr}.input-grid{grid-template-columns:1fr 1fr}.input-grid>div:first-child{grid-column:1/-1}}
 @media(max-width:560px){.shell{padding:12px 14px 28px}.top{padding:10px 0 16px}.mark{width:37px;height:37px;font-size:20px}.brand-name{font-size:15px}.eyebrow{font-size:10px}.connection{padding:7px 9px;font-size:11px}.hero{align-items:start;flex-direction:column;padding:23px 0 15px;gap:8px}.uptime{text-align:left;display:flex;gap:8px;align-items:center}.uptime strong{font-size:14px}.stats{gap:8px;margin-bottom:22px}.stat{padding:12px 14px}.stat strong{font-size:26px}.stat small{font-size:11px}.heading span{font-size:11px;text-align:right}.engines{grid-template-columns:1fr;gap:9px}.engine{padding:17px}.engine-numbers{padding:14px 0 10px}.card{padding:18px}.lower{gap:10px;margin-top:12px}.input-grid{grid-template-columns:1fr}.input-grid>div:first-child{grid-column:auto}.foot{flex-direction:column;align-items:start;gap:5px}}
+@STUDIO_CSS@
 </style></head>
 <body><main class="shell">
 <header class="top"><div class="brand"><div class="mark" aria-hidden="true">墨</div><div><div class="brand-name">墨阅</div><div class="eyebrow">DESKTOP VOICE</div></div></div><div class="connection" id="connection"><i class="dot"></i><span id="connected">连接中</span></div></header>
+@STUDIO_TABS@
+<section id="overview" role="tabpanel" aria-labelledby="tabOverview">
 <div class="hero"><div><div class="eyebrow">电脑语音 · 运行概览</div><h1>让声音，自然流动。</h1><p>本地朗读、智能声线与预热队列，一个地方掌握。</p></div><div class="uptime">本次运行 <strong id="uptime">—</strong></div></div>
 <div class="stats">
 <div class="stat"><span class="label">神经语音预热</span><strong id="pending">—</strong><small>队列 / 最多 <span id="queueLimit">24</span> 段</small></div>
@@ -45,7 +52,9 @@ details.settings{margin-top:14px;padding:0}summary{cursor:pointer;display:flex;a
 <section class="card"><h2>播放与缓存</h2><p>仅统计本次服务启动后的真实请求。</p><div class="rows"><div class="row"><span>最近播放方式</span><b id="lastMode">暂无</b></div><div class="row"><span>正在响应的播放请求</span><b id="active">—</b></div><div class="row"><span>系统单声响应 / 播放请求失败</span><b id="systemRequests">—</b></div><div class="row"><span>最近一次响应耗时</span><b id="lastMs">—</b></div></div><div class="row"><span>内存音频缓存</span><b id="cacheSize">—</b></div><div class="meter" role="progressbar" aria-label="音频缓存内存用量"><div id="meter"></div></div><p class="micro">百分比仅为已准备缓存占用，不是合成进度。等待资源的片段尚未合成，可继续单声听书。</p></section>
 </div>
 <details class="card settings"><summary>Azure 云端晓晓配置 <span class="pill" id="cloud">@CONFIGURED@</span></summary><div class="settings-inner"><p>可选设置。不会回显已有密钥，留空保存可保留原密钥。</p><form method="post" action="/local/azure"><input type="hidden" name="csrf" value="@CSRF@"><div class="input-grid"><div><label for="ak">Azure Speech Key</label><input id="ak" type="password" name="azure_key" autocomplete="off" placeholder="输入或更新密钥"></div><div><label for="ar">区域 Region</label><input id="ar" name="azure_region" value="@REGION@" placeholder="eastasia"></div><div><label for="as">朗读风格</label><select id="as" name="azure_style">@OPTIONS@</select></div></div><div class="form-actions"><button class="btn primary" name="action" value="save">保存配置</button><button class="btn danger" name="action" value="clear">清除云端配置</button></div></form></div></details>
-<footer class="foot"><span>墨阅 · 电脑语音控制台</span><span>状态数据仅本机可见 · 不包含小说内容</span></footer>
+</section>
+@STUDIO_HTML@
+<footer class="foot"><span>墨阅 · 电脑语音控制台</span><span>本地运行 · 状态与工作台文字仅本机可见</span></footer>
 </main><script>
 "use strict";
 const el=id=>document.getElementById(id),csrf=document.querySelector('input[name=csrf]').value;
@@ -100,4 +109,5 @@ window.addEventListener("pageshow",e=>{if(e.persisted){stopTab();startTab()}});
 el("exitService").addEventListener("click",async()=>{if(!confirm("退出电脑语音服务？其他标签页与正在进行的朗读也会断开。"))return;
  try{const r=await consolePost("exit");if(!r.ok)throw Error();stopTab();set("consoleNote","正在退出电脑语音服务…");el("exitService").disabled=true}catch(e){set("consoleNote","退出失败，可稍后重试")}})
 startTab();refresh();setInterval(refresh,2000);
+@STUDIO_JS@
 </script></body></html>"""

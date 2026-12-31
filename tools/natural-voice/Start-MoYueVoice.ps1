@@ -1,4 +1,4 @@
-param([switch]$Quiet)
+param([switch]$Quiet,[switch]$Studio)
 $ErrorActionPreference = 'Stop'
 $bridgePath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'bridge.py'))
 $sapiPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'SapiWorker.ps1'))
@@ -10,6 +10,7 @@ $stdoutLog = Join-Path $runtimeDir 'bridge-stdout.log'
 $stderrLog = Join-Path $runtimeDir 'bridge-stderr.log'
 $requiredVoiceProfileVersion = 3
 $requiredDialogueRulesVersion = 2
+$requiredTextStudioVersion = 1
 $pythonPath = $null
 # Optional interpreter preference is stored only in local configuration.
 $optionalRuntime = Join-Path $runtimeDir 'optional-runtime.json'
@@ -196,7 +197,7 @@ function Stop-IdleManagedVoice([int]$p) {
     $config = Get-VoiceConfig
     $health = Get-VoiceHealth $p
     $fresh = Get-ExactLegacyOwner $p
-    if (-not $health -or -not $config.key -or ([int]$health.voiceProfileVersion -ge $requiredVoiceProfileVersion -and [int]$health.dialogueRulesVersion -ge $requiredDialogueRulesVersion) -or -not $fresh -or
+    if (-not $health -or -not $config.key -or ([int]$health.voiceProfileVersion -ge $requiredVoiceProfileVersion -and [int]$health.dialogueRulesVersion -ge $requiredDialogueRulesVersion -and [int]$health.textStudioVersion -ge $requiredTextStudioVersion) -or -not $fresh -or
         $fresh.ProcessId -ne $owner.ProcessId -or $fresh.CreationDate -ne $owner.CreationDate) { return $false }
     $latest = Invoke-RestMethod -Uri "http://127.0.0.1:$p/local/status" -TimeoutSec 2
     if ([int]$latest.playback.active -gt 0 -or $latest.engines.qwen.running -or $latest.engines.cosy.running) { return $false }
@@ -245,7 +246,7 @@ try {
         $response = Get-VoiceHealth $candidate
         if ($response) { $activePort = $candidate; $health = $response; break }
     }
-    if ($health -and (-not $health.consoleLifecycle -or [int]$health.voiceProfileVersion -lt $requiredVoiceProfileVersion -or [int]$health.dialogueRulesVersion -lt $requiredDialogueRulesVersion)) {
+    if ($health -and (-not $health.consoleLifecycle -or [int]$health.voiceProfileVersion -lt $requiredVoiceProfileVersion -or [int]$health.dialogueRulesVersion -lt $requiredDialogueRulesVersion -or [int]$health.textStudioVersion -lt $requiredTextStudioVersion)) {
         if (-not $Quiet) { Write-Host 'Updating the old InkReader voice service. Waiting for any active request to finish...' }
         $updated = if ($health.consoleLifecycle) { Stop-IdleManagedVoice $activePort } else { Stop-IdleLegacyVoice $activePort }
         if (-not $updated) {
@@ -269,7 +270,7 @@ try {
                 $candidate = 0
                 if ($raw -and [int]::TryParse($raw.Trim(), [ref]$candidate)) {
                     $response = Get-VoiceHealth $candidate
-                    if ($response -and $response.consoleLifecycle -and [int]$response.voiceProfileVersion -ge $requiredVoiceProfileVersion -and [int]$response.dialogueRulesVersion -ge $requiredDialogueRulesVersion) { $activePort = $candidate; $health = $response; break }
+                    if ($response -and $response.consoleLifecycle -and [int]$response.voiceProfileVersion -ge $requiredVoiceProfileVersion -and [int]$response.dialogueRulesVersion -ge $requiredDialogueRulesVersion -and [int]$response.textStudioVersion -ge $requiredTextStudioVersion) { $activePort = $candidate; $health = $response; break }
                 }
             }
         }
@@ -277,7 +278,9 @@ try {
     }
     if (-not $Quiet) {
         Claim-VoiceConsole $activePort
-        Start-Process "http://127.0.0.1:$activePort/"
+        $consoleUrl = "http://127.0.0.1:$activePort/"
+        if ($Studio) { $consoleUrl += "#studio" }
+        Start-Process $consoleUrl
     }
 } finally {
     if ($locked) { $lock.ReleaseMutex() }

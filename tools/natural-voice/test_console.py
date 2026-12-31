@@ -23,6 +23,8 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(st,200);self.assertNotIn(self.code.encode(),b)
         self.assertIn(b'@media(max-width:560px)',b)
         self.assertIn(b'frame-ancestors',h['Content-Security-Policy'].encode())
+        self.assertIn("media-src blob:;",h['Content-Security-Policy'])
+        self.assertIn("default-src 'none';",h['Content-Security-Policy'])
         st,h,b=self.req('/local/status')
         self.assertEqual(st,200);self.assertNotIn(self.code.encode(),b)
         doc=json.loads(b);self.assertIn('cache',doc);self.assertIn('playback',doc)

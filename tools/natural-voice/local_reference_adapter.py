@@ -38,6 +38,15 @@ def candidate_gender(voice_id):
         return value if value in ('male','female') else None
     except (ValueError,TypeError,AttributeError):return None
 
+def is_local_voice(voice_id):
+    """Recognition is distinct from a gender routing label: a locally
+    authorized narrator-only/studio voice may have no mobile gender role."""
+    if _PROVIDER is None:return False
+    try:
+        fn=getattr(_PROVIDER,'is_local_voice',None)
+        return bool(fn(voice_id)) if fn is not None else candidate_gender(voice_id) is not None
+    except (OSError,ValueError,TypeError,AttributeError):return False
+
 def runtime_signature(registry):
     if _PROVIDER is None:raise ValueError('optional local reference provider not installed')
     return _PROVIDER.runtime_signature(registry)
