@@ -27,7 +27,9 @@ data class TtsState(
     val engineMissing: Boolean = false,
     val computerVoice: Boolean = false,
     val computerModel: String = "自动",
-    val buffering: Boolean = false
+    val buffering: Boolean = false,
+    val threeVoiceStatus: String = "",
+    val threeVoicePlaying: Boolean = false
 )
 
 object TtsBus {

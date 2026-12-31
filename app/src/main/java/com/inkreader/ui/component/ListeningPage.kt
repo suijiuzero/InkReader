@@ -152,7 +152,11 @@ fun ListeningPage(state: TtsState, collapse: () -> Unit, read: () -> Unit) {
         state.sleepMode == SleepMode.CHAPTER_END -> "章末"
         else -> "定时"
     }
-    val voiceLabel = if (state.computerVoice) state.computerModel.ifBlank { "电脑语音" } else "系统语音"
+    val voiceLabel = when {
+        state.threeVoicePlaying -> "多人声"
+        state.computerVoice -> state.computerModel.ifBlank { "电脑语音" }
+        else -> "系统语音"
+    }
     val speedLabel = "%.1f ×".format(state.rate)
     val open: (String) -> Unit = { sheet = it }
     @Composable fun Header() {
@@ -237,7 +241,7 @@ fun ListeningPage(state: TtsState, collapse: () -> Unit, read: () -> Unit) {
                 state.sleepRemainingMs > 0 -> "剩余$timer"
                 else -> state.sleepMode.label()
             }
-            val voiceStatus = if (state.computerVoice) voiceLabel else null
+            val voiceStatus = if (state.threeVoicePlaying || state.computerVoice) voiceLabel else if (state.threeVoiceStatus.isNotBlank()) "单声回退" else null
             val speedStatus = if (kotlin.math.abs(state.rate - 1f) > .01f || kotlin.math.abs(state.pitch - 1f) > .01f)
                 "$speedLabel · 音调 ${"%.1f".format(state.pitch)}" else null
             ListeningToolRow(listOf(

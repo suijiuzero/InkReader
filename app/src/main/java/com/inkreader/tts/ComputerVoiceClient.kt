@@ -25,21 +25,62 @@ object VoiceAddress {
 data class ComputerVoice(val host: String, val id: String, val key: String,
                          val languages: Set<String> = setOf("zh-CN", "en-US"),
                          val models: Set<String> = setOf("auto"),
-                         val port: Int = 37262)
+                         val port: Int = 37262, val supportsThreeVoice: Boolean = false,
+                         val threeVoiceNarrators: Set<String> = if (supportsThreeVoice) setOf("system") else emptySet(),
+                         val threeVoiceCasts: Set<String> = if (supportsThreeVoice) setOf("system") else emptySet(),
+                         val supportsThreeStatus: Boolean = false,
+                         val voiceProfileVersion: Int = 0,
+                         val voiceProfiles: Map<ThreeEngine, VoiceProfile> = emptyMap(),
+                         val voiceProfilesReady: Boolean? = null)
+
+/** Older companion servers omit the header; explicit modern source values must match the catalog. */
+internal fun previewSourceMatches(previewKind: String, sourceHeader: String?): Boolean = when (sourceHeader) {
+    null -> true
+    "local-research-reference" -> previewKind == "reference"
+    "local-verified-generated", "local-verified-original" -> previewKind == "synthesized"
+    else -> false
+}
+
+data class ComputerAudio(val bytes: ByteArray, val mode: String? = null)
+data class VoicePreviewResult(val audio: ByteArray? = null, val status: String = "unavailable", val retryAfterMs: Long = 0L)
+internal data class ThreePreparationResult(val status: String, val retryAfterMs: Long = 0) {
+    val ready get() = status == "ready"
+    val skipped get() = status == "ineligible"
+}
 
 class ComputerVoiceClient(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("computer_voice", Context.MODE_PRIVATE)
     var enabled: Boolean
         get() = prefs.getBoolean("enabled", false)
         set(value) { prefs.edit().putBoolean("enabled", value).apply() }
+    var threeVoice: Boolean
+        get() = prefs.getBoolean("three_voice", false)
+        set(value) { prefs.edit().putBoolean("three_voice", value).apply() }
+    var threeChoice: ThreeVoiceChoice
+        get() = ThreeVoiceChoice.restore(threeVoice, prefs.getStringSet("three_engines", null),
+            prefs.getString("three_narrator", null), prefs.getString("three_cast", null),
+            readSelections(prefs.getString("three_voice_selections", null)))
+        set(value) { prefs.edit().putBoolean("three_voice", value.needsPreparation)
+            .putStringSet("three_engines", value.engines.map { it.wire }.toSet())
+            .putString("three_narrator", value.narrator?.wire)
+            .putString("three_cast", value.cast?.wire)
+            .putString("three_voice_selections", selectionsJson(value.voiceSelections).toString()).apply() }
+    val cachedVoiceProfiles: Map<ThreeEngine, VoiceProfile>
+        get() = runCatching { parseProfiles(JSONObject(prefs.getString("three_voice_profiles", "{}") ?: "{}")) }.getOrDefault(emptyMap())
     val paired: Boolean get() = prefs.getString("key", "").orEmpty().isNotEmpty()
     var model: ComputerVoiceModel
         get() = ComputerVoiceModel.fromStored(prefs.getString("model", null))
         set(value) { prefs.edit().putString("model", value.wireName).apply() }
 
-    fun forget() {
+    fun forget() = synchronized(CATALOG_LOCK) {
         val savedModel = model
-        prefs.edit().clear().putString("model", savedModel.wireName).apply()
+        val savedChoice = threeChoice
+        prefs.edit().clear().putString("model", savedModel.wireName)
+            .putBoolean("three_voice", savedChoice.needsPreparation)
+            .putStringSet("three_engines", savedChoice.engines.map { it.wire }.toSet())
+            .putString("three_narrator", savedChoice.narrator?.wire)
+            .putString("three_cast", savedChoice.cast?.wire)
+            .putString("three_voice_selections", selectionsJson(savedChoice.voiceSelections).toString()).apply()
     }
 
     /** Blocking LAN operations: call on Dispatchers.IO. No text is sent during discovery or pairing. */
@@ -53,8 +94,14 @@ class ComputerVoiceClient(context: Context) {
         } else discover(null)
         for ((host, port, id) in candidates) {
             val result = runCatching { health(host, port, key, id) }.getOrNull() ?: continue
-            prefs.edit().putString("host", result.host).putInt("port", result.port).putString("id", result.id)
-                .putString("key", key).putBoolean("enabled", true).apply()
+            synchronized(CATALOG_LOCK) {
+                val changedPair = prefs.getString("id", null) != result.id || prefs.getString("key", null) != key
+                prefs.edit().putString("host", result.host).putInt("port", result.port).putString("id", result.id)
+                    .putString("key", key).putBoolean("enabled", true).apply {
+                        if (changedPair) remove("three_voice_profiles")
+                    }.apply()
+                acceptHealth(result)
+            }
             return result
         }
         error("未连接到电脑，请检查服务、配对码和同一 Wi-Fi；也可填写电脑 IP")
@@ -67,11 +114,10 @@ class ComputerVoiceClient(context: Context) {
         if (key.isEmpty() || id.isEmpty()) return null
         val savedHost = prefs.getString("host", "").orEmpty()
         val savedPort = prefs.getInt("port", 37262).takeIf { it in 1..65535 } ?: 37262
-        runCatching { health(savedHost, savedPort, key, id) }.getOrNull()?.let { return it }
+        runCatching { health(savedHost, savedPort, key, id) }.getOrNull()?.let { return acceptHealth(it) }
         for ((host, port, foundId) in discover(id)) {
             val result = runCatching { health(host, port, key, foundId) }.getOrNull() ?: continue
-            prefs.edit().putString("host", host).putInt("port", port).apply()
-            return result
+            return acceptHealth(result, updateAddress = true)
         }
         return null
     }
@@ -81,7 +127,7 @@ class ComputerVoiceClient(context: Context) {
         try {
             connection.readTimeout = 1500
             check(connection.responseCode == 200)
-            val body = JSONObject(connection.inputStream.use { it.readNBytesCompat(4096).toString(Charsets.UTF_8) })
+            val body = JSONObject(connection.inputStream.use { it.readNBytesCompat(98_304).toString(Charsets.UTF_8) })
             check(body.getString("service") == MARKER)
             val id = body.getString("id")
             check(id.matches(Regex("[a-f0-9]{32}")) && (expectedId.isEmpty() || expectedId == id))
@@ -91,13 +137,52 @@ class ComputerVoiceClient(context: Context) {
             val models = body.optJSONArray("models")?.let { array ->
                 (0 until array.length()).map { array.optString(it) }.toSet()
             } ?: setOf("auto")
-            return ComputerVoice(host, id, key, languages, models, port)
+            val three = body.optBoolean("three_voice", false)
+            fun choices(field: String): Set<String> {
+                if (!three) return emptySet()
+                return body.optJSONArray(field)?.let { array ->
+                    (0 until array.length()).map { array.optString(it) }.filter { it.isNotEmpty() }.toSet()
+                } ?: setOf("system")
+            }
+            val profileVersion = body.optInt("voiceProfileVersion", 0)
+            val profileObject = body.optJSONObject("threeVoiceProfiles")
+            val profilesReady = if (body.has("voiceProfilesReady")) body.optBoolean("voiceProfilesReady") else null
+            val profiles = if (profileVersion >= 1 && profileObject != null) parseProfiles(profileObject) else emptyMap()
+            return ComputerVoice(host, id, key, languages, models, port, three,
+                choices("threeVoiceNarrators"), choices("threeVoiceCasts"), body.optBoolean("threeVoiceStatus", false),
+                profileVersion, profiles, profilesReady)
         } finally { connection.disconnect() }
     }
 
+    /** Publish only a health response belonging to the currently authenticated pair.
+     * Old IO completing after unpair/rep pair must not restore a stale voice catalog.
+     */
+    private fun acceptHealth(voice: ComputerVoice, updateAddress: Boolean = false): ComputerVoice? =
+        synchronized(CATALOG_LOCK) {
+            if (!enabled || prefs.getString("id", null) != voice.id || prefs.getString("key", null) != voice.key)
+                return@synchronized null
+            val editor = prefs.edit()
+            if (updateAddress) editor.putString("host", voice.host).putInt("port", voice.port)
+            if (voice.voiceProfileVersion >= 1 && (voice.voiceProfiles.isNotEmpty() || voice.voiceProfilesReady == true)) {
+                // Empty while initializing is not a completed invalidation. Store
+                // only sanitized catalog data; no pairing secret enters this JSON.
+                val catalog = profilesJson(voice.voiceProfiles)
+                editor.putString("three_voice_profiles", catalog.toString())
+            }
+            editor.apply()
+            voice
+        }
+
     fun synthesize(voice: ComputerVoice, text: String, rate: Float, pitch: Float,
                    language: String = SpeechLanguage.sentence(text),
-                   model: ComputerVoiceModel = this.model): ByteArray {
+                   model: ComputerVoiceModel = this.model,
+                   contextPair: Pair<String,String>? = null,
+                   choice: ThreeVoiceChoice = this.threeChoice): ByteArray =
+        synthesizeAudio(voice, text, rate, pitch, language, model, contextPair, choice).bytes
+
+    internal fun synthesizeAudio(voice: ComputerVoice, text: String, rate: Float, pitch: Float,
+                                 language: String, model: ComputerVoiceModel,
+                                 contextPair: Pair<String,String>?, choice: ThreeVoiceChoice): ComputerAudio {
         require(text.isNotBlank() && text.length <= 1200)
         require(language in setOf("zh-CN", "en-US", "ja-JP"))
         check(model.wireName in voice.models) { "电脑尚未提供${model.title}模型，请检查音色或更新电脑语音服务" }
@@ -108,17 +193,158 @@ class ComputerVoiceClient(context: Context) {
             connection.doOutput = true
             connection.readTimeout = 12000
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            val body = JSONObject().put("text", text).put("rate", rate.coerceIn(.5f, 2.5f))
-                .put("pitch", pitch.coerceIn(.5f, 2f)).put("language", language)
-                .put("model", model.wireName).toString().toByteArray(Charsets.UTF_8)
+            val body = requestBody(voice, text, rate, pitch, language, model, contextPair, choice, readyOnly = true)
             connection.setFixedLengthStreamingMode(body.size)
             connection.outputStream.use { it.write(body) }
             check(connection.responseCode == 200) { "电脑语音暂不可用" }
             val audio = connection.inputStream.use { it.readNBytesCompat(12_000_000) }
             check(audio.size > 44 && audio.copyOfRange(0, 4).contentEquals("RIFF".toByteArray()) &&
                 audio.copyOfRange(8, 12).contentEquals("WAVE".toByteArray()))
-            return audio
+            return ComputerAudio(audio, connection.getHeaderField("X-InkReader-Voice-Mode"))
         } finally { connection.disconnect() }
+    }
+
+    /** Schedule bounded local preparation; this endpoint does not return audio or wait for inference. */
+    fun prepareThree(voice: ComputerVoice, text: String, rate: Float, pitch: Float, language: String,
+                     model: ComputerVoiceModel, contextPair: Pair<String,String>, choice: ThreeVoiceChoice): Boolean =
+        prepareThreeState(voice, text, rate, pitch, language, model, contextPair, choice).status != "unavailable"
+
+    internal fun prepareThreeState(voice: ComputerVoice, text: String, rate: Float, pitch: Float, language: String,
+                                   model: ComputerVoiceModel, contextPair: Pair<String,String>, choice: ThreeVoiceChoice): ThreePreparationResult {
+        if (!choice.needsPreparation || !choice.supportedBy(voice) || language != "zh-CN" ||
+            text.isBlank() || text.length > 1200 || model.wireName !in voice.models) return ThreePreparationResult("ineligible")
+        val connection = connection(voice.host, voice.port, "/v1/prepare-three", voice.key)
+        return try {
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.readTimeout = 1500
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val body = requestBody(voice, text, rate, pitch, language, model, contextPair, choice)
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.outputStream.use { it.write(body) }
+            if (connection.responseCode != 202) ThreePreparationResult("unavailable", 15_000L) else {
+                val state = JSONObject(connection.inputStream.use { it.readNBytesCompat(4096).toString(Charsets.UTF_8) })
+                val status = state.optString("status", if (state.optBoolean("ready")) "ready"
+                    else if (state.optBoolean("eligible", true)) "queued" else "ineligible")
+                ThreePreparationResult(status, state.optLong("retryAfterMs", 0L).coerceIn(0L, 120_000L))
+            }
+        } finally { connection.disconnect() }
+    }
+
+    private fun requestBody(voice: ComputerVoice, text: String, rate: Float, pitch: Float,
+                            language: String, model: ComputerVoiceModel,
+                            contextPair: Pair<String,String>?, choice: ThreeVoiceChoice, readyOnly: Boolean = false): ByteArray =
+        JSONObject().put("text", text).put("rate", rate.coerceIn(.5f, 2.5f))
+            .put("pitch", pitch.coerceIn(.5f, 2f)).put("language", language).put("model", model.wireName).apply {
+                if (contextPair != null && language == "zh-CN" && choice.supportedBy(voice)) {
+                    put("threeVoice", true); put("before", contextPair.first); put("after", contextPair.second)
+                    put("threeNarrator", choice.narrator?.wire); put("threeCast", choice.cast?.wire)
+                    put("threeEngines", org.json.JSONArray(choice.engines.map { it.wire }.sorted()))
+                    val overrides = choice.activeOverrides()
+                    if (overrides.isNotEmpty()) put("threeVoices", selectionsJson(overrides))
+                    if (readyOnly && voice.supportsThreeStatus) put("threeReadyOnly", true)
+                }
+            }.toString().toByteArray(Charsets.UTF_8)
+
+    /** Authenticated catalog sample only (reference or validated synthesis); no live book text leaves this request. */
+    fun previewVoice(voice: ComputerVoice, engine: ThreeEngine, voiceId: String): VoicePreviewResult {
+        val profile = voice.voiceProfiles[engine] ?: return VoicePreviewResult(status = "unavailable")
+        if (voice.voiceProfileVersion < 1 || !validVoiceId(voiceId)) return VoicePreviewResult(status = "unavailable")
+        val timbre = profile.voices.firstOrNull { it.id == voiceId && it.previewAvailable }
+            ?: return VoicePreviewResult(status = "unavailable")
+        val connection = connection(voice.host, voice.port, "/v1/voice-preview", voice.key)
+        return try {
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.readTimeout = 5000
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val data = JSONObject().put("engine", engine.wire).put("voice", voiceId).toString().toByteArray(Charsets.UTF_8)
+            connection.setFixedLengthStreamingMode(data.size)
+            connection.outputStream.use { it.write(data) }
+            if (connection.responseCode == 200) {
+                // Runtime source is authoritative if the model directory has changed
+                // since the panel was opened. Never display reference bytes as generated.
+                if (!previewSourceMatches(timbre.previewKind, connection.getHeaderField("X-InkReader-Preview-Source")))
+                    return VoicePreviewResult(status = "catalog_changed")
+                val audio = connection.inputStream.use { it.readNBytesCompat(12_000_000) }
+                if (audio.size > 44 && audio.copyOfRange(0, 4).contentEquals("RIFF".toByteArray()) &&
+                    audio.copyOfRange(8, 12).contentEquals("WAVE".toByteArray())) VoicePreviewResult(audio, "ready")
+                else VoicePreviewResult(status = "unavailable")
+            } else {
+                val body = runCatching {
+                    val stream = connection.errorStream ?: connection.inputStream
+                    JSONObject(stream.use { it.readNBytesCompat(4096).toString(Charsets.UTF_8) })
+                }.getOrNull()
+                VoicePreviewResult(status = body?.optString("status", "unavailable") ?: "unavailable",
+                    retryAfterMs = body?.optLong("retryAfterMs", 0L)?.coerceIn(0L, 120_000L) ?: 0L)
+            }
+        } finally { connection.disconnect() }
+    }
+
+    private fun selectionsJson(selections: Map<ThreeEngine, Map<ThreeRole, String>>): JSONObject =
+        JSONObject().apply {
+            selections.forEach { (engine, roles) ->
+                put(engine.wire, JSONObject().apply { roles.forEach { (role, id) -> put(role.wire, id) } })
+            }
+        }
+
+    private fun readSelections(raw: String?): Map<ThreeEngine, Map<ThreeRole, String>> =
+        runCatching {
+            val obj = JSONObject(raw ?: "{}")
+            buildMap {
+                ThreeEngine.entries.forEach { engine ->
+                    val roles = obj.optJSONObject(engine.wire) ?: return@forEach
+                    val values = ThreeRole.entries.mapNotNull { role ->
+                        roles.optString(role.wire).takeIf(::validVoiceId)?.let { role to it }
+                    }.toMap()
+                    if (values.isNotEmpty()) put(engine, values)
+                }
+            }
+        }.getOrDefault(emptyMap())
+
+    internal fun profilesJson(profiles: Map<ThreeEngine, VoiceProfile>): JSONObject = JSONObject().apply {
+        profiles.forEach { (engine, profile) ->
+            put(engine.wire, JSONObject().apply {
+                put("voices", org.json.JSONArray().apply {
+                    profile.voices.forEach { item -> put(JSONObject()
+                        .put("id", item.id).put("label", item.label).put("gender", item.gender)
+                        .put("description", item.description).put("previewAvailable", item.previewAvailable)
+                        .put("synthesisReady", item.synthesisReady).put("previewKind", item.previewKind)) }
+                })
+                put("defaults", JSONObject().apply {
+                    profile.defaults.forEach { (role, id) -> put(role.wire, id) }
+                })
+            })
+        }
+    }
+
+    internal fun parseProfiles(obj: JSONObject): Map<ThreeEngine, VoiceProfile> = buildMap {
+        ThreeEngine.entries.forEach { engine ->
+            val item = obj.optJSONObject(engine.wire) ?: return@forEach
+            val array = item.optJSONArray("voices") ?: return@forEach
+            val seen = mutableSetOf<String>()
+            val voices = (0 until minOf(array.length(), 32)).mapNotNull { i ->
+                val row = array.optJSONObject(i) ?: return@mapNotNull null
+                val id = row.optString("id")
+                val gender = row.optString("gender")
+                if (!validVoiceId(id) || gender !in setOf("male", "female") || !seen.add(id)) return@mapNotNull null
+                // Absent optional fields preserve trusted legacy catalog behavior.
+                // Invalid explicit readiness values fail closed, not as verified voices.
+                val synthesisReady = if (row.has("synthesisReady")) row.opt("synthesisReady") == true else true
+                val declaredKind = row.optString("previewKind", "synthesized")
+                val validKind = declaredKind in setOf("synthesized", "reference")
+                val kind = if (validKind) declaredKind else "synthesized"
+                VoiceTimbre(id, row.optString("label", id).take(80), gender,
+                    row.optString("description").take(240), row.optBoolean("previewAvailable", false) && validKind,
+                    synthesisReady, kind)
+            }
+            val defaultsObject = item.optJSONObject("defaults")
+            val profile = VoiceProfile(voices, emptyMap())
+            val defaults = ThreeRole.entries.mapNotNull { role ->
+                defaultsObject?.optString(role.wire)?.takeIf { profile.accepts(role, it) }?.let { role to it }
+            }.toMap()
+            if (voices.isNotEmpty()) put(engine, VoiceProfile(voices, defaults))
+        }
     }
 
     private fun connection(host: String, port: Int, path: String, key: String): HttpURLConnection {
@@ -177,5 +403,8 @@ class ComputerVoiceClient(context: Context) {
         return output.toByteArray()
     }
 
-    companion object { private const val MARKER = "INKREADER_VOICE_V1" }
+    companion object {
+        private const val MARKER = "INKREADER_VOICE_V1"
+        private val CATALOG_LOCK = Any()
+    }
 }

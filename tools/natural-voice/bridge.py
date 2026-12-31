@@ -6,12 +6,19 @@ import json
 import math
 import os
 from pathlib import Path
+from three_voice import synthesize as synthesize_three, prewarm_status as prewarm_three, DIALOGUE_RULES_VERSION, EVIDENCE
 import queue
 import re
 import secrets
 import socket
 import subprocess
 import threading
+import time
+from console_page import render_console
+from console_lifecycle import ConsoleLifecycle,SESSION_ID
+from voice_profiles import ROWS,normalize_choices
+from local_reference_adapter import candidate_gender
+VOICE_PROFILE_VERSION=3
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -128,6 +135,8 @@ class SapiWorker:
         self.languages = ["zh-CN", "en-US"]
         self.models = ["auto", "xiaoxiao"]
         self.last_voice = ""
+        self.three_voice = False
+        self.stat_lock=threading.Lock();self.stats=dict(requests=0,completed=0,failed=0,active=0,lastMs=None,lastOK=None)
 
     def close(self):
         if self.process:
@@ -152,7 +161,25 @@ class SapiWorker:
             lines.put("")
         threading.Thread(target=read, daemon=True).start()
 
-    def synthesize(self, text, rate, pitch, language="auto", model="auto"):
+    def snapshot(self):
+        with self.stat_lock:
+            stats=dict(self.stats)
+        active=self.lock.locked()
+        status="running" if active else "idle" if stats["lastOK"] else "failed" if stats["lastOK"] is False else "initializing"
+        return dict(status=status,available=stats["lastOK"] is True,running=active,queued=max(0,stats["active"]-int(active)),
+                    completed=stats["completed"],failed=stats["failed"],lastMs=stats["lastMs"])
+
+    def synthesize(self,text,rate,pitch,language="auto",model="auto"):
+        began=time.monotonic();ok=False
+        with self.stat_lock:self.stats["requests"]+=1;self.stats["active"]+=1
+        try:
+            data=self._synthesize(text,rate,pitch,language,model);ok=True;return data
+        finally:
+            with self.stat_lock:
+                self.stats["active"]-=1;self.stats["completed" if ok else "failed"]+=1
+                self.stats["lastOK"]=ok;self.stats["lastMs"]=round((time.monotonic()-began)*1000)
+
+    def _synthesize(self, text, rate, pitch, language="auto", model="auto"):
         if not self.lock.acquire(timeout=2):
             raise TimeoutError("语音服务忙，请稍后重试")
         try:
@@ -165,6 +192,7 @@ class SapiWorker:
                 result = json.loads(self.lines.get(timeout=45))
                 if not result.get("ok"):
                     raise RuntimeError("本地晓晓不可用，请检查 NaturalVoiceSAPIAdapter")
+                self.three_voice = result.get("three_voice") is True
                 self.languages = result.get("languages", self.languages)
                 self.models = result.get("models", self.models)
                 self.last_voice = result.get("voice", "")
@@ -183,14 +211,51 @@ class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 8
 
-    def __init__(self, address, config, worker, cloud=None):
+    def __init__(self, address, config, worker, cloud=None, palette=None):
         self.config = config
         self.worker = worker
         self.cloud = cloud or AzureCloudSynthesizer()
         self.console_token = secrets.token_urlsafe(32)
         self.config_lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(8)
+        self.watch_slots=threading.BoundedSemaphore(8)
+        self.watch_lock=threading.Lock()
+        self.watches=set()
+        self.telemetry_lock=threading.Lock()
+        self.booted=time.monotonic()
+        self.telemetry=dict(active=0,neural=0,system=0,fallback=0,failed=0,lastMode=None,lastStatus=None,lastMs=None)
         super().__init__(address, Handler)
+        self.palette=palette
+        if self.palette is None:
+            try:
+                from experimental_neural import NeuralPalette
+                self.palette=NeuralPalette()
+            except (ImportError,ValueError,RuntimeError,OSError):self.palette=None
+        self.lifecycle=ConsoleLifecycle(self.shutdown);self.lifecycle.start()
+
+    def promote_watch(self,request):
+        # Only authenticated local watch streams enter these separate slots,
+        # so long-lived browser tabs never consume the eight synthesis slots.
+        if not self.watch_slots.acquire(blocking=False):return False
+        with self.watch_lock:self.watches.add(request)
+        self.slots.release()
+        return True
+
+    def dashboard_snapshot(self):
+        with self.telemetry_lock:telemetry=dict(self.telemetry)
+        try:stats=self.palette.snapshot() if self.palette else {}
+        except (AttributeError,RuntimeError):stats={}
+        try:system=self.worker.snapshot()
+        except (AttributeError,RuntimeError):system=dict(status="unknown",available=None,queued=0,completed=0,failed=0,lastMs=None)
+        return dict(online=True,uptimeSeconds=int(time.monotonic()-self.booted),playback=telemetry,
+                    system=system,engines=stats.get("engines",{}),cache=stats.get("cache",{}),
+                    queueLimit=stats.get("queueLimit",24),cloudConfigured=bool(azure_credentials(self.config)),console=self.lifecycle.snapshot())
+
+    def server_close(self):
+        try:
+            if getattr(self,"lifecycle",None):self.lifecycle.close()
+            if getattr(self,"palette",None):self.palette.close()
+        finally:super().server_close()
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
@@ -206,7 +271,10 @@ class BridgeServer(ThreadingHTTPServer):
         try:
             super().process_request_thread(request, address)
         finally:
-            self.slots.release()
+            with self.watch_lock:
+                promoted=request in self.watches
+                if promoted:self.watches.remove(request)
+            (self.watch_slots if promoted else self.slots).release()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -219,7 +287,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass  # No book contents, credentials, or request paths in logs.
 
-    def reply(self, status, data, mime="application/json; charset=utf-8"):
+    def reply(self, status, data, mime="application/json; charset=utf-8", headers=None):
         if not isinstance(data, bytes):
             data = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -227,6 +295,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
+        for k,v in (headers or {}).items():self.send_header(k,v)
         self.end_headers()
         self.wfile.write(data)
 
@@ -246,50 +315,89 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/" and self.is_local_console():
-            key = self.server.config["key"]
-            creds = azure_credentials(self.server.config)
-            az_status = f"已配置（区域：{xml_escape(creds[1])}，尾号 ****{xml_escape(creds[0][-4:])}）" if creds else "未配置"
-            cur_region = xml_escape((self.server.config.get("azure_region") or "").strip())
-            cur_style = (self.server.config.get("azure_style") or "").strip()
-            options = "".join(
-                f"<option value='{s}'{' selected' if s == cur_style else ''}>{s or '默认标准'}</option>"
-                for s in AZURE_STYLES
-            )
-            html = ("<!doctype html><meta charset=utf-8><title>墨阅 · 电脑晓晓</title>"
-                    "<style>body{max-width:680px;margin:50px auto;padding:24px;background:#f8f5ef;"
-                    "color:#302e29;font:17px/1.8 system-ui}code{font-size:28px;letter-spacing:3px}"
-                    ".card{margin-top:28px;padding:18px;border:1px solid #ddd6c9;border-radius:12px;background:#fff}"
-                    "label{display:block;margin:10px 0 4px;font-size:14px;color:#5f5a50}"
-                    "input,select{width:100%;box-sizing:border-box;padding:8px 10px;font-size:15px}"
-                    "button{margin-top:14px;padding:8px 18px;font-size:15px;cursor:pointer}"
-                    "</style><h1>墨阅 · 电脑晓晓</h1><p>电脑语音服务已启动。</p>"
-                    f"<p>配对码：<br><code>{key}</code></p>"
-                    "<p>手机与电脑连接同一个 Wi-Fi，在墨阅的听书面板里选择「连接电脑晓晓」，"
-                    "输入上面的配对码。以后听书会自动连接，电脑不在线时使用手机语音。</p>"
-                    "<p>若自动查找失败，可填电脑的局域网 IPv4 地址。电脑需保持唤醒；"
-                    "仅在可信的家庭局域网使用。文字只发送给配对电脑，语音临时文件播放后删除。</p>"
-                    "<div class='card'><h2>晓晓 (云端) · Azure Speech API</h2>"
-                    f"<p>当前状态：<b>{az_status}</b></p>"
-                    "<form method='post' action='/local/azure'>"
-                    f"<input type='hidden' name='csrf' value='{self.server.console_token}'>"
-                    "<label>Azure Speech Key（留空且点清除可移除，不回显旧密钥）</label>"
-                    "<input type='password' name='azure_key' autocomplete='off' placeholder='输入 Azure Speech Key'>"
-                    "<label>区域 Region（如 eastasia / southeastasia / eastus）</label>"
-                    f"<input type='text' name='azure_region' value='{cur_region}' placeholder='eastasia'>"
-                    "<label>朗读风格（可选）</label>"
-                    f"<select name='azure_style'>{options}</select>"
-                    "<button type='submit' name='action' value='save'>保存云端配置</button> "
-                    "<button type='submit' name='action' value='clear'>清除云端配置</button>"
-                    "</form></div>")
-            self.reply(200, html.encode("utf-8"), "text/html; charset=utf-8")
+            creds=azure_credentials(self.server.config)
+            page=render_console(self.server.console_token,bool(creds),
+                                (self.server.config.get("azure_region") or "").strip(),
+                                (self.server.config.get("azure_style") or "").strip(),AZURE_STYLES)
+            self.reply(200,page.encode("utf-8"),"text/html; charset=utf-8",headers={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"})
+        elif self.path=="/local/status" and self.is_local_console():
+            self.reply(200,self.server.dashboard_snapshot())
         elif self.path == "/v1/health" and self.authorized():
             self.reply(200, {"service": MARKER, "id": self.server.config["id"], "voice": "电脑语音",
                              "languages": getattr(self.server.worker, "languages", ["zh-CN", "en-US"]),
-                             "models": self.available_models()})
+                             "models": self.available_models(), "three_voice": bool(getattr(self.server.worker, "three_voice", False)),
+                             "threeVoiceStatus": True,"voiceProfileVersion":VOICE_PROFILE_VERSION,"dialogueRulesVersion":DIALOGUE_RULES_VERSION,"voiceProfilesReady":bool(getattr(self.server.palette,"profiles_ready",True)),"threeVoiceProfiles":getattr(self.server.palette,"profiles",{}),"consoleLifecycle":True,"consoleManaged":self.server.lifecycle.snapshot()["managed"],
+                             "threeVoiceNarrators": list(getattr(self.server.palette, "narrators", ("system",))),
+                             "threeVoiceCasts": list(getattr(self.server.palette, "casts", ("system",)))})
         else:
             self.reply(403, {"error": "需要配对"})
 
+    def local_console_action(self):
+        if not self.is_local_console():
+            self.reply(403,{"error":"仅允许本机控制台"});return
+        operation=self.path.rsplit("/",1)[-1]
+        life=self.server.lifecycle
+        if operation=="claim":
+            # Launcher proves its existing local pairing without exposing it
+            # to the web page or creating a new pairing/configuration.
+            if not self.authorized():
+                self.reply(403,{"error":"需要本机配对"});return
+            self.reply(200 if life.claim() else 409,life.snapshot());return
+        try:
+            length=int(self.headers.get("Content-Length","0"))
+            if not 0<length<=2048:raise ValueError()
+            body=json.loads(self.rfile.read(length))
+            if not isinstance(body,dict):raise ValueError()
+            token=self.headers.get("X-InkReader-Console","")
+            if operation=="leave" and not token:token=body.get("csrf","")
+            if not isinstance(token,str) or not hmac.compare_digest(token.encode("utf8"),self.server.console_token.encode("utf8")):
+                self.reply(403,{"error":"需要本机控制台"});return
+            sid=body.get("session")
+            if not isinstance(sid,str) or not SESSION_ID.fullmatch(sid):raise ValueError()
+        except (ValueError,TypeError,UnicodeError):
+            self.reply(400,{"error":"无效控制台请求"});return
+        if operation=="pulse":
+            ok=life.pulse(sid);self.reply(200 if ok else 409,life.snapshot());return
+        if operation=="leave":
+            life.leave(sid);self.reply(200,life.snapshot());return
+        if operation=="exit":
+            # Explicit button may close the whole service, but only when
+            # invoked by a currently registered and authenticated local tab.
+            with life.lock:registered=sid in life.sessions
+            if not registered:self.reply(409,{"error":"控制台未注册"});return
+            self.reply(200,{"closing":True});life.exit();return
+        if operation!="watch":self.reply(404,{"error":"未知操作"});return
+        if not self.server.promote_watch(self.request):
+            self.reply(429,{"error":"观察连接已满，可使用普通心跳"});return
+        generation=life.open_watch(sid)
+        if generation is None:self.reply(409,life.snapshot());return
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type","text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Connection","close")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.end_headers()
+            while life.is_current(sid,generation) and not life.finished.is_set():
+                self.wfile.write(b"data: online\n\n");self.wfile.flush()
+                if life.finished.wait(3):break
+        except (OSError,ConnectionError,TimeoutError):
+            pass
+        finally:
+            # An old stream closing after a refresh/reconnect must not end the
+            # replacement generation. Explicit pagehide also removes the same id.
+            life.leave(sid,generation)
+
     def do_POST(self):
+        if self.path.startswith("/local/console/"):
+            self.local_console_action();return
+        if self.path=="/local/pair-code":
+            # Pairing secret is never in the initial HTML or status payload.
+            # An explicit local console action plus session CSRF is required.
+            token=self.headers.get("X-InkReader-Console","")
+            if (not self.is_local_console() or not hmac.compare_digest(token.encode("utf8"),self.server.console_token.encode("utf8"))):
+                self.reply(403,{"error":"仅允许本机控制台"});return
+            self.reply(200,{"code":self.server.config["key"]});return
         if self.path == "/local/azure":
             if not self.is_local_console():
                 self.reply(403, {"error": "仅允许本机配置"})
@@ -329,7 +437,32 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(400, {"error": "无效云端配置（请填写有效 Key 和区域如 eastasia）"})
             return
 
-        if self.path != "/v1/speak" or not self.authorized():
+        if self.path=="/v1/voice-preview":
+            if not self.authorized():
+                self.reply(403,{"error":"需要配对"});return
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+                if not 0<length<=1024:raise ValueError()
+                body=json.loads(self.rfile.read(length))
+                if not isinstance(body,dict) or set(body)!={"engine","voice"}:raise ValueError()
+                engine,voice=body["engine"],body["voice"]
+                if not isinstance(engine,str) or not isinstance(voice,str) or engine not in ROWS or (voice not in ROWS[engine] and not (engine=="cosy" and candidate_gender(voice))):raise ValueError()
+            except (ValueError,TypeError,KeyError,UnicodeError):
+                self.reply(400,{"error":"无效试听音色"});return
+            try:
+                get=getattr(self.server.palette,"preview",None)
+                response=getattr(self.server.palette,"preview_response",None)
+                if response:audio,source=response(engine,voice)
+                else:
+                    audio=get(engine,voice) if get else None
+                    source="local-verified-original"
+                if not audio:
+                    self.reply(503,{"error":"该音色真实试听尚未就绪","status":"unavailable"});return
+                self.reply(200,audio,"audio/wav",headers={"X-InkReader-Preview-Source":source})
+            except (ValueError,OSError,RuntimeError):
+                self.reply(503,{"error":"该音色真实试听暂不可用","status":"unavailable"})
+            return
+        if self.path not in ("/v1/speak", "/v1/prepare-three") or not self.authorized():
             self.reply(403, {"error": "需要配对"})
             return
         try:
@@ -340,6 +473,30 @@ class Handler(BaseHTTPRequestHandler):
             text = body["text"]
             language = body.get("language", "auto")
             model = body.get("model", "auto")
+            three = body.get("threeVoice", False)
+            ready_only=body.get("threeReadyOnly",False)
+            if type(ready_only) is not bool:raise ValueError()
+            narrator_preset,cast_preset=body.get("threeNarrator","system"),body.get("threeCast","system")
+            if narrator_preset not in ("system","qwen","cosy") or cast_preset not in ("system","qwen","cosy","mixed"):raise ValueError()
+            allowed={narrator_preset,cast_preset}-{"system","mixed"}
+            if cast_preset=="mixed":allowed.update(("qwen","cosy"))
+            if "threeEngines" in body:
+                # New clients declare an explicit allowlist: never queue or play an unselected engine.
+                raw=body["threeEngines"]
+                if (not isinstance(raw,list) or len(raw)>2 or
+                    any(x not in ("qwen","cosy") for x in raw) or len(set(raw))!=len(raw)):raise ValueError()
+                allowed=set(raw)
+                if not allowed:
+                    three=False;narrator_preset=cast_preset="system"
+                else:
+                    narrator_preset=body.get("threeNarrator","cosy" if "cosy" in allowed else "qwen")
+                    cast_preset=body.get("threeCast","qwen" if "qwen" in allowed else "cosy")
+                    casts={"qwen","cosy"} if cast_preset=="mixed" else {cast_preset}
+                    if narrator_preset not in allowed or not casts<=allowed:raise ValueError()
+            voice_choices=normalize_choices(body.get("threeVoices",{}),allowed)
+            before, after = body.get("before", ""), body.get("after", "")
+            if type(three) is not bool or not all(isinstance(s, str) and len(s) <= 384 for s in (before, after)):
+                raise ValueError()
             if language not in LANGUAGES:
                 raise ValueError()
             if model not in MODELS:
@@ -352,18 +509,46 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError):
             self.reply(400, {"error": "无效朗读请求"})
             return
+        started=time.monotonic();speaking=self.path=="/v1/speak";succeeded=False;report={"mode":"system","status":"ready"}
+        if speaking:
+            with self.server.telemetry_lock:self.server.telemetry["active"]+=1
         try:
             lang = speech_language(text, language)
-            if model == "xiaoxiao_cloud":
-                creds = azure_credentials(self.server.config)
-                if not creds:
-                    raise RuntimeError("尚未在电脑端配置云端晓晓 API")
-                audio = self.server.cloud.synthesize(text, rate, pitch, lang, *creds)
+            def normal(piece):
+                if model == "xiaoxiao_cloud":
+                    creds = azure_credentials(self.server.config)
+                    if not creds:
+                        raise RuntimeError("尚未在电脑端配置云端晓晓 API")
+                    return self.server.cloud.synthesize(piece, rate, pitch, lang, *creds)
+                return self.server.worker.synthesize(piece, rate, pitch, lang, model)
+            possible=(three and lang=="zh-CN" and model!="nanami" and getattr(self.server.worker,"three_voice",False)
+                      and narrator_preset in getattr(self.server.palette,"narrators",("system",))
+                      and cast_preset in getattr(self.server.palette,"casts",("system",)))
+            if self.path=="/v1/prepare-three":
+                if not possible or (narrator_preset,cast_preset)==("system","system"):
+                    self.reply(202,{"ready":False,"eligible":False,"status":"ineligible","retryAfterMs":0});return
+                result=prewarm_three(text,before,after,rate,pitch,narrator_preset,cast_preset,self.server.palette,voice_choices)
+                self.reply(202,result);return
+            report={"mode":"system","status":"ready"}
+            if possible:
+                audio = synthesize_three(self.server.worker, text, before, after, rate, pitch, lang, model, normal,
+                                         narrator_preset,cast_preset,self.server.palette,ready_only=ready_only,report=report,voice_choices=voice_choices)
             else:
-                audio = self.server.worker.synthesize(text, rate, pitch, lang, model)
-            self.reply(200, audio, "audio/wav")
+                audio = normal(text)
+                if three and (narrator_preset,cast_preset)!=("system","system"):
+                    report.update(mode="fallback",status="unavailable")
+            self.reply(200,audio,"audio/wav",headers={"X-InkReader-Voice-Mode":report["mode"],"X-InkReader-Voice-Status":report["status"]});succeeded=True
         except Exception:
             self.reply(503, {"error": "电脑语音暂不可用"})
+        finally:
+            if speaking:
+                with self.server.telemetry_lock:
+                    stats=self.server.telemetry
+                    stats["active"]-=1
+                    stats[report["mode"] if succeeded else "failed"]+=1
+                    stats["lastMode"]=report["mode"] if succeeded else "failed"
+                    stats["lastStatus"]=report["status"] if succeeded else "unavailable"
+                    stats["lastMs"]=round((time.monotonic()-started)*1000)
 
 
 def discover(config, stop, port=HTTP_PORT):
@@ -385,9 +570,10 @@ def discover(config, stop, port=HTTP_PORT):
                 continue
 
 
-def bind_bridge_server(config, worker):
+def bind_bridge_server(config, worker, preferred_port=None):
     last_error = None
-    for candidate in FALLBACK_PORTS:
+    ports=tuple(dict.fromkeys(([preferred_port] if preferred_port else [])+list(FALLBACK_PORTS)))
+    for candidate in ports:
         try:
             return BridgeServer(("0.0.0.0", candidate), config, worker)
         except OSError as exc:
@@ -396,27 +582,47 @@ def bind_bridge_server(config, worker):
 
 
 def main():
+    import argparse
+    parser=argparse.ArgumentParser(description="墨阅电脑语音服务")
+    flags=parser.add_mutually_exclusive_group()
+    flags.add_argument("--managed-console",action="store_true",help="首次本机控制台接管前等待30秒，关闭最后页面后退出")
+    flags.add_argument("--quiet",action="store_true",help="后台常驻直到合法本机控制台打开")
+    parser.add_argument("--port",type=int,help="优先沿用此前的有效端口")
+    args=parser.parse_args()
+    if args.port is not None and not 1<=args.port<=65535:parser.error("端口必须在1至65535")
     config = load_config()
     worker = SapiWorker()
-    server = bind_bridge_server(config, worker)
     port_file = ROOT / ".runtime" / "port"
+    preferred=args.port
+    if preferred is None:
+        try:
+            previous=int(port_file.read_text(encoding="utf8").strip())
+            if 1<=previous<=65535:preferred=previous
+        except (OSError,ValueError):pass
+    server = bind_bridge_server(config, worker,preferred)
+    if args.managed_console:server.lifecycle.claim()
     port_file.write_text(str(server.server_port), encoding="utf-8")
     stop = threading.Event()
-    threading.Thread(target=discover, args=(config, stop, server.server_port), daemon=True).start()
+    discovery=threading.Thread(target=discover, args=(config, stop, server.server_port), daemon=True)
+    discovery.start()
 
     def warmup():
+        if stop.is_set():return
         try:
             worker.synthesize("墨阅电脑语音已就绪。", 1, 1)
         except Exception:
-            pass  # Cloud Xiaoxiao and console page remain usable even if local SAPI is unavailable.
+            pass
 
-    threading.Thread(target=warmup, daemon=True).start()
+    warmer=threading.Thread(target=warmup, daemon=True);warmer.start()
     try:
         server.serve_forever()
     finally:
         stop.set()
+        EVIDENCE.shutdown()
         server.server_close()
         worker.close()
+        discovery.join(2)
+        warmer.join(2)
 
 
 if __name__ == "__main__":

@@ -7,8 +7,12 @@ $tokens = $voice.GetVoices()
 $local = $null
 $japanese = $null
 $nanami = $null
+$male = $null
+$female = $null
 for ($i = 0; $i -lt $tokens.Count; $i++) {
     $candidate = $tokens.Item($i)
+    if ($candidate.Id.EndsWith('\Local-Yunxi')) { $male = $candidate }
+    if ($candidate.Id.EndsWith('\TTS_MS_ZH-CN_HUIHUI_11.0')) { $female = $candidate }
     if ($candidate.Id.EndsWith('\Local-Xiaoxiao')) { $local = $candidate }
     if ($candidate.Id.EndsWith('\Local-Nanami')) { $japanese = $candidate; $nanami = $candidate }
 }
@@ -33,7 +37,11 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         $request = $line | ConvertFrom-Json
         $selected = $local
         $name = 'Xiaoxiao'
-        if ($request.model -eq 'nanami') {
+        if ($request.model -eq 'three_male' -or $request.model -eq 'three_female') {
+            $selected = if ($request.model -eq 'three_male') { $male } else { $female }
+            if ($null -eq $selected) { throw 'Dialogue voice unavailable' }
+            $name = $selected.GetDescription()
+        } elseif ($request.model -eq 'nanami') {
             if ($null -eq $nanami) { throw 'Local Nanami voice not installed' }
             $selected = $nanami
             $name = $nanami.GetDescription()
@@ -55,7 +63,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         $stream.Close()
         $stream = $null
         $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
-        [Console]::WriteLine((@{ok=$true; audio=$encoded; voice=$name; languages=$languages; models=$models} | ConvertTo-Json -Compress))
+        [Console]::WriteLine((@{ok=$true; audio=$encoded; voice=$name; languages=$languages; models=$models; three_voice=($null -ne $male -and $null -ne $female)} | ConvertTo-Json -Compress))
     } catch {
         [Console]::WriteLine('{"ok":false}')
     } finally {

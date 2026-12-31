@@ -1,10 +1,5 @@
 package com.inkreader.ui.reader
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,7 +61,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import com.inkreader.R
 import com.inkreader.data.model.Chapter
 import com.inkreader.data.model.FontChoice
@@ -88,6 +82,7 @@ import com.inkreader.ui.component.InkFastScroller
 import com.inkreader.ui.component.InkIcon
 import com.inkreader.ui.component.InkIconButton
 import com.inkreader.ui.component.InkProgress
+import com.inkreader.ui.component.InkButton
 import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.component.SectionLabel
@@ -1107,37 +1102,21 @@ fun TtsSheet(
     val p = LocalInkPalette.current
     val context = LocalContext.current
     val prefs = session.prefs
-    var rate by remember { mutableStateOf(if (state.active) state.rate else prefs.ttsRate) }
-    var pitch by remember { mutableStateOf(if (state.active) state.pitch else prefs.ttsPitch) }
-    var sleep by remember { mutableStateOf(state.sleepMode) }
+    val active = state.active && state.bookId == session.bookId
+    var rate by remember { mutableStateOf(if (active) state.rate else prefs.ttsRate) }
+    var pitch by remember { mutableStateOf(if (active) state.pitch else prefs.ttsPitch) }
+    var sleep by remember { mutableStateOf(if (active) state.sleepMode else
+        SleepMode.entries.firstOrNull { it.minutes == prefs.ttsTimerMinutes } ?: SleepMode.OFF) }
     var fromPageStart by remember { mutableStateOf(true) }
 
-    val permLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
-
-    LaunchedEffect(Unit) {
-        // 已授权就别再弹：每次打开朗读面板都申请会打扰用户
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            runCatching { permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-        }
-    }
-
-    val active = state.active && state.bookId == session.bookId
-
-    InkSheet(onDismiss = onDismiss, title = stringResource(R.string.sheets_tts_title), maxHeightFraction = 0.8f) {
+    InkSheet(onDismiss = onDismiss, title = stringResource(R.string.sheets_tts_title),
+        maxHeightFraction = 0.9f, maxSheetWidth = 640.dp) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 20.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
             Spacer(Modifier.height(2.dp))
-
-            ComputerVoiceSettings(previewLanguage = remember(session.chapterText) {
-                com.inkreader.tts.SpeechLanguage.chapter(session.chapterText)
-            })
 
             if (state.engineMissing && !state.computerVoice) {
                 Box(
@@ -1163,15 +1142,19 @@ fun TtsSheet(
                         .clip(CardShape)
                         .background(p.background)
                         .border(1.dp, p.divider, CardShape)
-                        .padding(horizontal = 15.dp, vertical = 14.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text(
                         text = if (state.playing && state.buffering) "正在准备电脑语音…" else if (state.playing) stringResource(R.string.sheets_tts_status_playing) else stringResource(R.string.sheets_tts_status_paused),
                         style = InkType.Caption.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
                         color = p.accent
                     )
-                    Spacer(Modifier.height(7.dp))
-                    Text(if (state.computerVoice) "电脑语音 · ${state.computerModel}" else "手机语音", style = InkType.Caption, color = p.textSecondary)
+                    Spacer(Modifier.height(4.dp))
+                    Text(when {
+                        state.threeVoicePlaying -> "多人声"
+                        state.computerVoice -> "电脑语音 · ${state.computerModel}"
+                        else -> "手机语音"
+                    }, style = InkType.Caption, color = p.textSecondary)
                     Text(
                         text = state.chapterTitle,
                         fontFamily = FontFamily.SansSerif,
@@ -1196,9 +1179,16 @@ fun TtsSheet(
                         style = InkType.Caption.copy(fontSize = 11.sp),
                         color = p.textFaint
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(7.dp))
                     InkProgress(state.chapterProgress, Modifier.fillMaxWidth())
                 }
+            }
+
+            Box(Modifier.fillMaxWidth().clip(CardShape).background(p.background)
+                .border(1.dp, p.divider, CardShape).padding(11.dp)) {
+                ComputerVoiceSettings(previewLanguage = remember(session.chapterText) {
+                    com.inkreader.tts.SpeechLanguage.chapter(session.chapterText)
+                })
             }
 
             SectionLabel(stringResource(R.string.sheets_tts_start_position))
@@ -1211,14 +1201,14 @@ fun TtsSheet(
             InkSlider(0.5f, 2.5f, rate) { v ->
                 rate = v
                 session.updatePrefs({ it.copy(ttsRate = v) })
-                onRate(v, pitch)
+                if (active) onRate(v, pitch)
             }
 
             SectionLabel(stringResource(R.string.sheets_tts_pitch, String.format("%.1f", pitch)))
             InkSlider(0.5f, 2f, pitch) { v ->
                 pitch = v
                 session.updatePrefs({ it.copy(ttsPitch = v) })
-                onRate(rate, v)
+                if (active) onRate(rate, v)
             }
 
             SectionLabel(stringResource(R.string.sheets_tts_timer))
@@ -1241,7 +1231,7 @@ fun TtsSheet(
                             .clickable {
                                 sleep = mode
                                 session.updatePrefs({ it.copy(ttsTimerMinutes = mode.minutes) })
-                                onSleep(mode)
+                                if (active) onSleep(mode)
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -1257,22 +1247,20 @@ fun TtsSheet(
                 }
             }
 
-            Spacer(Modifier.height(2.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                if (active) {
-                    InkTextButton(
-                        stringResource(R.string.sheets_tts_stop),
-                        modifier = Modifier.weight(1f),
-                        color = if (p.isDark) Color(0xFFE06C5A) else Color(0xFFC0392B)
-                    ) { onStop() }
-                } else {
-                    InkTextButton(stringResource(R.string.sheets_tts_start), modifier = Modifier.weight(1f)) {
+            Spacer(Modifier.height(4.dp))
+        }
+        Box(Modifier.fillMaxWidth().background(p.surface)
+            .padding(horizontal = 18.dp, vertical = 8.dp)) {
+            if (active) {
+                InkButton(stringResource(R.string.sheets_tts_stop), modifier = Modifier.fillMaxWidth(),
+                    onClick = onStop, contentColor = if (p.isDark) p.background else null)
+            } else {
+                InkButton(stringResource(R.string.sheets_tts_start), modifier = Modifier.fillMaxWidth(),
+                    onClick = {
                         val offset = if (fromPageStart) session.currentOffset() else 0
                         onStart(offset, sleep)
-                    }
-                }
+                    }, contentColor = if (p.isDark) p.background else null)
             }
-            Spacer(Modifier.height(28.dp))
         }
     }
 }

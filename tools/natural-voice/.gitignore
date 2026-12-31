@@ -1,2 +1,14 @@
 .runtime/
 __pycache__/
+
+# Optional owner-installed private provider and trust/validation files.
+# Local-only implementation modules are not part of the public service.
+/local_cosy_refs.py
+/local_cosy_worker.py
+/local_voice_loudness.py
+/register_local_cosy.py
+/review_local_cosy.py
+/verify_local_cosy.py
+/test_local_cosy_refs.py
+/test_local_voice_loudness.py
+/v14b-code-pins.json

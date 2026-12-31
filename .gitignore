@@ -40,3 +40,35 @@ Thumbs.db
 # Python test-tool caches
 __pycache__/
 *.py[cod]
+
+# Local test libraries, reference recordings, generated speech and model files
+/测试/
+*.wav
+*.flac
+*.mp3
+*.m4a
+*.pcm
+*.pcmb
+*.onnx
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.ckpt
+models/
+weights/
+checkpoints/
+voicepacks/
+voices/
+*.bin
+*.npy
+*.npz
+*.opus
+*.ogg
+*.zip
+*.7z
+*.rar
+*.tar.gz
+.env
+.env.*
+*.pem

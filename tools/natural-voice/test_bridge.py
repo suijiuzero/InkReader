@@ -179,18 +179,76 @@ class BridgeTest(unittest.TestCase):
                 script = root / 'probe.ps1'
                 script.write_text("param($launcher,$runtimeDir,[int]$port)\n"
                     "$ast=[System.Management.Automation.Language.Parser]::ParseFile($launcher,[ref]$null,[ref]$null)\n"
-                    "$fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-VoicePort'},$true)\n"
-                    "Invoke-Expression $fn.Extent.Text\nTest-VoicePort $port\n")
+                    "$configPath=Join-Path $runtimeDir 'config.json'\n"
+                    "foreach($name in @('Get-VoiceConfig','Get-VoiceHealth')){\n"
+                    "  $fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)\n"
+                    "  Invoke-Expression $fn.Extent.Text\n}\n"
+                    "$health=Get-VoiceHealth $port\n[bool]$health\nif($health){[bool]$health.consoleLifecycle}\n")
                 def probe():
                     return subprocess.check_output(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script),
                         str(Path(__file__).with_name('Start-MoYueVoice.ps1')), str(root), str(server.server_port)], text=True).strip()
                 self.assertEqual(probe(), 'False')
                 reply['service'] = 'INKREADER_VOICE_V1'
-                self.assertEqual(probe(), 'True')
+                self.assertEqual(probe().splitlines(), ['True','False'])
+                reply['consoleLifecycle'] = True
+                self.assertEqual(probe().splitlines(), ['True','True'])
                 reply['id'] = 'other'
                 self.assertEqual(probe(), 'False')
         finally:
             server.shutdown(); server.server_close()
+
+    def test_launcher_rejects_unowned_script_names(self):
+        import os, subprocess, tempfile
+        from pathlib import Path
+        if os.name != 'nt':
+            self.skipTest('Windows launcher')
+        with tempfile.TemporaryDirectory(prefix='ink-voice-owner-audit-') as folder:
+            script = Path(folder) / 'owner.ps1'
+            script.write_text(r"""
+param($launcher,$root)
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($launcher,[ref]$null,[ref]$null)
+foreach($name in @('Test-ExactScriptProcess','Test-PersistentOwnedHelper')){
+    $fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
+    Invoke-Expression $fn.Extent.Text
+}
+$bridgePath=Join-Path $root 'bridge.py'
+$sapiPath=Join-Path $root 'SapiWorker.ps1'
+$evidencePath=Join-Path $root 'local_evidence.py'
+$p=[pscustomobject]@{Name='python.exe';CommandLine=('python.exe "'+$bridgePath+'" --port 37262')}
+Test-ExactScriptProcess $p $bridgePath '^pythonw?\.exe$'
+$p.CommandLine='python.exe "'+$bridgePath+'.bak"'
+Test-ExactScriptProcess $p $bridgePath '^pythonw?\.exe$'
+$p.CommandLine='python.exe "'+$evidencePath+'" --worker'
+Test-PersistentOwnedHelper $p
+$p.CommandLine='python.exe "'+$evidencePath+'" --worker2'
+Test-PersistentOwnedHelper $p
+$p.Name='other.exe';$p.CommandLine='other.exe "'+$bridgePath+'"'
+Test-ExactScriptProcess $p $bridgePath '^pythonw?\.exe$'
+""", encoding='utf8')
+            result = subprocess.check_output(['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(script),
+                str(Path(__file__).with_name('Start-MoYueVoice.ps1')),folder], text=True).strip().splitlines()
+            self.assertEqual(result,['True','False','True','False','False'])
+
+    def test_launcher_waits_for_closing_managed_instance(self):
+        import os, subprocess, tempfile
+        from pathlib import Path
+        if os.name != 'nt':
+            self.skipTest('Windows launcher')
+        with tempfile.TemporaryDirectory(prefix='ink-voice-closing-audit-') as folder:
+            script=Path(folder)/'closing.ps1'
+            script.write_text(r"""
+param($launcher)
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($launcher,[ref]$null,[ref]$null)
+$fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Stop-IdleManagedVoice'},$true)
+Invoke-Expression $fn.Extent.Text
+function Get-ExactLegacyOwner([int]$port) { [pscustomobject]@{ProcessId=1234;CreationDate='fixture'} }
+function Invoke-RestMethod { param($Uri,$TimeoutSec) if($Uri -notlike '*/local/status'){throw 'Unexpected control action'}; [pscustomobject]@{console=[pscustomobject]@{closing=$true;tabs=0}} }
+function Wait-OriginalVoiceExit($owner,[int]$port) { if($owner.ProcessId -ne 1234 -or $port -ne 37262){throw 'Wrong process or port'}; $true }
+Stop-IdleManagedVoice 37262
+""",encoding='utf8')
+            result=subprocess.check_output(['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(script),
+                str(Path(__file__).with_name('Start-MoYueVoice.ps1'))],text=True).strip()
+            self.assertEqual(result,'True')
 
     def test_invalid_model_is_rejected(self):
         for model in ('other', 'Local-Xiaoxiao', [], {}, None):

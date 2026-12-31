@@ -2,16 +2,36 @@ package com.inkreader.ui.reader
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.inkreader.R
 import com.inkreader.tts.ComputerVoiceClient
 import com.inkreader.tts.ComputerVoiceModel
+import com.inkreader.tts.ComputerVoice
+import com.inkreader.tts.ThreeVoiceChoice
+import com.inkreader.tts.ThreeEngine
 import com.inkreader.tts.TtsBus
+import com.inkreader.ui.component.InkIcon
 import com.inkreader.ui.component.InkTextButton
 import com.inkreader.ui.component.InkTextField
 import com.inkreader.ui.theme.InkType
@@ -19,6 +39,9 @@ import com.inkreader.ui.theme.LocalInkPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -40,6 +63,45 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(client.model) }
+    var choice by remember { mutableStateOf(client.threeChoice) }
+    val threeVoice = choice.needsPreparation
+    var capabilities by remember { mutableStateOf<ComputerVoice?>(null) }
+    val playback by TtsBus.state.collectAsState()
+    var showConnection by remember { mutableStateOf(false) }
+    var checkingCapability by remember { mutableStateOf(false) }
+    var timbreDetails by remember { mutableStateOf<Pair<ThreeEngine, Boolean>?>(null) }
+    var directoryRequest by remember { mutableIntStateOf(0) }
+    var capabilityGeneration by remember { mutableIntStateOf(0) }
+    // Reopening a details pane, a retry, or a live playback reconnect obtains a fresh authenticated health response.
+    // Old health capability is only retained during the probe, never treated as the outcome of a failed refresh.
+    LaunchedEffect(paired, enabled, timbreDetails, directoryRequest, playback.computerVoice) {
+        val generation = ++capabilityGeneration
+        if (!paired || !enabled) {
+            capabilities = null
+            checkingCapability = false
+        } else {
+            checkingCapability = true
+            val engine = timbreDetails?.first
+            try {
+                while (true) {
+                    val latest = withTimeoutOrNull(8_000L) {
+                        withContext(Dispatchers.IO) {
+                            try { client.connect() }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { null }
+                        }
+                    }
+                    coroutineContext.ensureActive()
+                    if (generation != capabilityGeneration) break
+                    capabilities = latest
+                    if (!shouldPollVoiceDirectory(engine, latest)) break
+                    delay(2_000L)
+                }
+            } finally {
+                if (generation == capabilityGeneration) checkingCapability = false
+            }
+        }
+    }
     var showModels by remember { mutableStateOf(false) }
     var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var previewFile by remember { mutableStateOf<File?>(null) }
@@ -54,13 +116,36 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
             busy = true
             message = "正在准备试听…"
             val chosen = model
+            val voiceChoice = choice
+            val useThree = threeVoice
             val japanese = chosen == ComputerVoiceModel.NANAMI || (chosen == ComputerVoiceModel.AUTO && previewLanguage == "ja-JP")
-            val name = if (chosen == ComputerVoiceModel.AUTO) "自动" else chosen.title
+            var name = if (chosen == ComputerVoiceModel.AUTO) "自动" else chosen.title
             try {
                 val bytes = withContext(Dispatchers.IO) {
                     val voice = client.connect() ?: error("电脑未连接，请开启电脑语音服务并检查同一 Wi-Fi")
-                    val sample = if (japanese) "こんにちは。墨阅につながりました。日本語の本を読みましょう。" else "你好，我是晓晓。墨阅已经连接到电脑，现在可以用我的声音为你读书了。"
-                    client.synthesize(voice, sample, 1f, 1f, if (japanese) "ja-JP" else "zh-CN", chosen)
+                    val sample = if (useThree && !japanese) "清晨，门开了。她轻声说：“早啊。”他答道：“早。”" else if (japanese) "こんにちは。墨阅につながりました。日本語の本を読みましょう。" else "你好，我是晓晓。墨阅已经连接到电脑，现在可以用我的声音为你读书了。"
+                    val allowThree = useThree && !japanese && voiceChoice.supportedBy(voice)
+                    if (useThree && !japanese) name = when {
+                        !allowThree -> "单声（当前方案不可用）"
+                        voiceChoice.needsPreparation -> "三声方案（未预热时可能单声）"
+                        else -> "三声"
+                    }
+                    if (allowThree && voiceChoice.needsPreparation) {
+                        // Briefly await exact cache readiness, never label fallback as selected neural audio.
+                        for (attempt in 0 until 4) {
+                            val prep = client.prepareThreeState(voice, sample, 1f, 1f, "zh-CN", chosen, "" to "", voiceChoice)
+                            if (prep.ready || prep.status !in setOf("queued", "running")) break
+                            kotlinx.coroutines.delay(prep.retryAfterMs.coerceIn(500L, 1500L))
+                        }
+                    }
+                    val audio = client.synthesizeAudio(voice, sample, 1f, 1f,
+                        if (japanese) "ja-JP" else "zh-CN", chosen, if (allowThree) "" to "" else null, voiceChoice)
+                    if (allowThree) name = when (audio.mode) {
+                        "neural" -> "已选多人声"
+                        "fallback", "system" -> "单声（多人声尚未就绪）"
+                        else -> "电脑语音（旧服务未报告实际声线）"
+                    }
+                    audio.bytes
                 }
                 releasePreview()
                 val file = File.createTempFile("computer-preview-", ".wav", context.cacheDir)
@@ -80,64 +165,212 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
         }
     }
     DisposableEffect(Unit) { onDispose { releasePreview() } }
-    if (showModels) VoiceModelDialog(selected = model, onDismiss = { showModels = false }, onSave = {
-        model = it; client.model = it; showModels = false; refreshPlayback()
-        message = "已选择${it.title}，播放时从当前句应用"
-    })
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("电脑语音", style = InkType.Body, color = palette.textPrimary)
-            if (paired) Switch(checked = enabled, onCheckedChange = {
-                enabled = it; client.enabled = it; refreshPlayback()
-                message = "电脑语音设置已更新"
-            })
+    fun selectChoice(value: ThreeVoiceChoice) {
+        if (choice == value) return
+        choice = value
+        client.threeChoice = value
+        refreshPlayback()
+        message = ""
+    }
+    fun testConnection() {
+        if (busy) return
+        scope.launch {
+            busy = true
+            try {
+                val voice = withContext(Dispatchers.IO) { client.connect() }
+                capabilities = voice
+                message = when {
+                    voice == null -> if (enabled) "没找到电脑，请检查同一 Wi-Fi 和语音服务。" else "请先打开电脑语音。"
+                    threeVoice && !choice.supportedBy(voice) -> "已连接；电脑尚不支持所选模型。"
+                    else -> "连接正常"
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { message = "连接失败，请检查电脑语音服务。" }
+            finally { busy = false }
         }
-        Text("同一 Wi-Fi 下自动连接，电脑离线时用手机语音。首次请启动电脑上的墨阅语音服务。", style = InkType.Caption, color = palette.textSecondary)
-        Text("当前模型：${model.title}", style = InkType.Caption, color = palette.textSecondary)
-        if (!paired) {
-            InkTextField(value = code, onValueChange = { code = it.take(24) }, placeholder = "电脑页面上的 16 位配对码")
-            InkTextField(value = host, onValueChange = { host = it.take(15) }, placeholder = "电脑 IP（可留空，自动查找）")
-            InkTextButton(if (busy) "正在连接…" else "连接电脑语音") {
-                if (!busy) scope.launch {
-                    busy = true
-                    try {
-                        withContext(Dispatchers.IO) { client.pair(code, host) }
-                        paired = true; enabled = true; code = ""; refreshPlayback()
-                        message = "已配对，电脑语音已开启"
-                    } catch (cancelled: CancellationException) { throw cancelled
-                    } catch (error: Exception) { message = error.message ?: "连接失败"
-                    } finally { busy = false }
+    }
+    val voice = capabilities
+    val supported = voice?.let(choice::supportedBy) == true
+    val connectionLabel = when {
+        !paired -> "尚未配对"
+        !enabled -> "已关闭自动连接"
+        checkingCapability -> "正在连接…"
+        voice != null -> "已连接"
+        else -> "电脑未在线"
+    }
+    timbreDetails?.let { (engine, narrator) ->
+        val liveProfile = capabilities?.voiceProfiles?.get(engine)?.takeIf { it.voices.isNotEmpty() }
+        val cachedProfile = client.cachedVoiceProfiles[engine]?.takeIf { it.voices.isNotEmpty() }
+        val fallbackNotice = if (liveProfile == null && cachedProfile != null) " · 显示上次认证的目录" else ""
+        val directoryStatus = when {
+            !paired -> "尚未配对电脑，请先在音色设置中连接电脑" + fallbackNotice
+            !enabled -> "电脑语音已关闭，开启后可同步目录" + fallbackNotice
+            checkingCapability -> "正在同步电脑音色目录…" + fallbackNotice
+            voice == null -> "电脑未连接，请检查语音服务及网络" + fallbackNotice
+            voice.voiceProfileVersion < 1 -> "当前电脑语音服务版本不支持音色目录，请更新服务后重试" + fallbackNotice
+            engine.wire !in voice.threeVoiceNarrators || engine.wire !in voice.threeVoiceCasts ->
+                "当前电脑未提供${engine.title}音色" + fallbackNotice
+            liveProfile == null && (voice.voiceProfilesReady == true ||
+                voice.voiceProfilesReady == null && voice.voiceProfiles.values.any { it.voices.isNotEmpty() }) ->
+                "电脑未提供该引擎的已验证音色目录" + fallbackNotice
+            liveProfile == null -> "电脑支持该模型，但音色目录尚未返回，请重试" + fallbackNotice
+            else -> ""
+        }
+        VoiceTimbreDialog(
+            engine = engine,
+            narrator = narrator,
+            selected = choice,
+            profile = liveProfile ?: cachedProfile,
+            voice = capabilities?.takeIf { liveProfile != null && enabled },
+            client = client,
+            directoryStatus = directoryStatus,
+            syncing = checkingCapability,
+            connected = voice != null && paired && enabled,
+            canRetry = paired && enabled,
+            onRetry = { directoryRequest++ },
+            onSelect = ::selectChoice,
+            onDismiss = { timbreDetails = null }
+        )
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text("多人声朗读", style = InkType.Body, color = palette.textPrimary)
+            ThreeVoiceModelOptions(choice, if (checkingCapability) null else capabilities, !busy, ::selectChoice) { engine, narrator ->
+                timbreDetails = engine to narrator
+            }
+            val status = when {
+                !threeVoice -> "未启用多人声 · 使用基础朗读"
+                !paired || !enabled || voice == null -> "选择已保存 · 电脑连接后自动准备"
+                !supported -> "所选模型暂不可用 · 使用基础朗读"
+                playback.active && playback.threeVoiceStatus.isNotBlank() ->
+                    (if (playback.threeVoicePlaying) "当前多人声" else if (voice?.supportsThreeStatus == true) "当前单声" else "旧服务未报告声线") + "\n" + playback.threeVoiceStatus
+                else -> "已选本地模型 · 未就绪时自动单声"
+            }
+            Text(status, style = InkType.Caption,
+                color = if (playback.threeVoicePlaying && supported) palette.accent else palette.textSecondary)
+        }
+
+        VoiceSettingsRule()
+        VoiceSettingsRow(R.drawable.ic_listen_voice, "基础朗读模型", model.title,
+            expanded = showModels, enabled = !busy) { showModels = !showModels }
+        if (showModels) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.background)
+                .padding(horizontal = 4.dp, vertical = 2.dp)) {
+                ComputerVoiceModel.entries.forEach { value ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp)).selectable(model == value, enabled = !busy, role = Role.RadioButton,
+                            onClick = {
+                                model = value; client.model = value; showModels = false; refreshPlayback()
+                                message = ""
+                            }).padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        RadioButton(selected = model == value, onClick = null,
+                            colors = RadioButtonDefaults.colors(selectedColor = palette.accent, unselectedColor = palette.textSecondary))
+                        Column(Modifier.weight(1f)) {
+                            Text(value.title, style = InkType.Body, color = palette.textPrimary)
+                            Text(when (value) {
+                                ComputerVoiceModel.AUTO -> "随正文语言切换"
+                                ComputerVoiceModel.XIAOXIAO -> "中文／英语 · 电脑本地"
+                                ComputerVoiceModel.XIAOXIAO_CLOUD -> "中文／英语 · 需电脑配置 Azure"
+                                ComputerVoiceModel.NANAMI -> "日语 · 电脑本地"
+                            }, style = InkType.Caption, color = palette.textSecondary)
+                        }
+                    }
                 }
             }
-        } else {
-            Text(if (enabled) "已配对 · 自动连接已开启" else "已配对 · 自动连接已关闭", style = InkType.Caption, color = palette.accent)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                InkTextButton(if (busy) "请稍候…" else "测试连接", modifier = Modifier.weight(1f)) {
+        }
+
+        VoiceSettingsRule()
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                VoiceSettingsRow(R.drawable.ic_wifi, "电脑连接", connectionLabel, showConnection, !busy) {
+                    showConnection = !showConnection
+                }
+            }
+            if (paired) Switch(checked = enabled, onCheckedChange = {
+                enabled = it; client.enabled = it; refreshPlayback(); message = ""
+            }, enabled = !busy, colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.surface, checkedTrackColor = palette.accent,
+                uncheckedThumbColor = palette.textFaint, uncheckedTrackColor = palette.surfaceHigh,
+                uncheckedBorderColor = palette.divider), modifier = Modifier.padding(start = 8.dp)
+                .semantics { contentDescription = "电脑语音自动连接" })
+        }
+        if (showConnection) {
+            Text("同一 Wi-Fi 下连接电脑语音服务，断开后自动使用手机语音。", style = InkType.Caption, color = palette.textSecondary)
+            if (!paired) {
+                InkTextField(value = code, onValueChange = { code = it.take(24) }, placeholder = "16 位配对码")
+                InkTextField(value = host, onValueChange = { host = it.take(15) }, placeholder = "电脑 IP（可留空）")
+                InkTextButton(if (busy) "正在配对…" else "连接电脑", modifier = Modifier.fillMaxWidth()) {
                     if (!busy) scope.launch {
                         busy = true
                         try {
-                            val voice = withContext(Dispatchers.IO) { client.connect() }
-                            message = if (voice != null) {
-                                if ("ja-JP" in voice.languages) "已连接电脑 · 晓晓和日语音色可用" else "已连接电脑 · 晓晓可用；日语请更新电脑服务并安装七海音色"
-                            } else if (!enabled) "请先开启电脑语音" else "电脑未连接，请检查电脑服务和同一 Wi-Fi"
-                        } catch (cancelled: CancellationException) { throw cancelled
-                        } catch (_: Exception) { message = "连接失败，请检查电脑语音服务"
-                        } finally { busy = false }
+                            capabilities = withContext(Dispatchers.IO) { client.pair(code, host) }
+                            paired = true; enabled = true; code = ""; showConnection = false; refreshPlayback()
+                            message = "电脑已配对"
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: Exception) { message = error.message ?: "连接失败" }
+                        finally { busy = false }
                     }
                 }
-                InkTextButton("试听语音", modifier = Modifier.weight(1f)) {
-                    startPreview()
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                InkTextButton("取消配对", modifier = Modifier.weight(1f)) {
-                    if (!busy) { releasePreview(); client.forget(); refreshPlayback(); paired = false; enabled = false; message = "已取消配对" }
-                }
-                InkTextButton("选择朗读模型", modifier = Modifier.weight(1f)) {
-                    if (!busy) showModels = true
+            } else {
+                InkTextButton("取消配对", modifier = Modifier.fillMaxWidth()) {
+                    if (!busy) { releasePreview(); client.forget(); paired = false; enabled = false; refreshPlayback()
+                        capabilities = null; showConnection = false; message = "已取消配对，模型选择已保留" }
                 }
             }
         }
-        if (message.isNotEmpty()) Text(message, style = InkType.Caption, color = palette.accent)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            VoiceSmallAction(R.drawable.ic_wifi, "测试连接", enabled = paired && enabled && !busy && !checkingCapability, modifier = Modifier.weight(1f), onClick = ::testConnection)
+            VoiceSmallAction(R.drawable.ic_play, if (busy) "请稍候" else "试听语音", enabled = paired && enabled && !busy,
+                modifier = Modifier.weight(1f), onClick = ::startPreview)
+        }
+        if (message.isNotBlank()) Text(message, style = InkType.Caption, color = palette.accent)
+    }
+}
+
+/** A new bridge may be authenticated before its available neural engines have been initialized. */
+internal fun shouldPollVoiceDirectory(engine: ThreeEngine?, latest: ComputerVoice?): Boolean {
+    if (engine == null || latest == null || !latest.voiceProfiles[engine]?.voices.isNullOrEmpty()) return false
+    return when (latest.voiceProfilesReady) {
+        false -> true
+        true -> false
+        null -> latest.voiceProfileVersion >= 1 && latest.voiceProfiles.values.none { it.voices.isNotEmpty() }
+    }
+}
+
+@Composable
+private fun VoiceSettingsRule() {
+    Spacer(Modifier.fillMaxWidth().height(1.dp).background(LocalInkPalette.current.divider))
+}
+
+@Composable
+private fun VoiceSettingsRow(icon: Int, title: String, summary: String, expanded: Boolean,
+                             enabled: Boolean = true, onClick: () -> Unit) {
+    val p = LocalInkPalette.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(p.accentSoft), contentAlignment = Alignment.Center) {
+            InkIcon(icon, null, tint = p.accent, size = 17)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = InkType.Body, color = p.textPrimary)
+            Text(summary, style = InkType.Caption, color = p.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Box(Modifier.rotate(if (expanded) 180f else 0f)) { InkIcon(R.drawable.ic_chevron_down, null, tint = p.textSecondary, size = 14) }
+    }
+}
+
+@Composable
+private fun VoiceSmallAction(icon: Int, label: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val p = LocalInkPalette.current
+    val shape = RoundedCornerShape(10.dp)
+    Row(modifier.heightIn(min = 48.dp).clip(shape).background(p.background).border(1.dp, p.divider, shape)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        val tint = if (enabled) p.accent else p.textFaint
+        InkIcon(icon, null, tint = tint, size = 15)
+        Spacer(Modifier.width(5.dp))
+        Text(label, style = InkType.Caption, color = tint)
     }
 }

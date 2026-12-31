@@ -732,20 +732,7 @@ fun ReaderScreen(
                             onSettings = { showTheme = false; showSettings = true },
                             onTts = {
                                 showTheme = false
-                                if (tts.active && tts.bookId == bookId) showTts = true
-                                else {
-                                    autoTurn.stop()
-                                    chrome = false
-                                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
-                                        ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-                                        android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                        notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                    com.inkreader.tts.TtsService.startReading(ctx, bookId, session.chapterIndex,
-                                        session.currentOffset(), com.inkreader.tts.SleepMode.entries.firstOrNull {
-                                            it.minutes == session.prefs.ttsTimerMinutes
-                                        } ?: com.inkreader.tts.SleepMode.OFF)
-                                }
+                                showTts = true
                             },
                             onSearch = { showTheme = false; showSearch = true },
                             themeExpanded = showTheme,
@@ -897,6 +884,11 @@ fun ReaderScreen(
                     autoTurn.stop()
                     showTts = false
                     chrome = false
+                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                        ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
                     com.inkreader.tts.TtsService.startReading(
                         ctx, bookId, session.chapterIndex, offset, sleep
                     )

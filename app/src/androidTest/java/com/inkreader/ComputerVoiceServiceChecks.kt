@@ -14,6 +14,9 @@ import android.os.ParcelFileDescriptor
 import com.inkreader.tts.SleepMode
 import com.inkreader.tts.TtsBus
 import com.inkreader.tts.TtsService
+import com.inkreader.tts.ComputerVoiceClient
+import com.inkreader.tts.ThreeEngine
+import com.inkreader.tts.ThreeVoiceChoice
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -22,7 +25,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Runs the real playback service against a disposable repository, never the user's library. */
 object ComputerVoiceServiceChecks {
-    fun run(runner: Instrumentation, listeningPage: Boolean = false, screenshots: Boolean = false, dark: Boolean = false) {
+    fun run(runner: Instrumentation, listeningPage: Boolean = false, screenshots: Boolean = false, dark: Boolean = false, voiceSettingsOnly: Boolean = false) {
         val target = runner.targetContext
         runner.runOnMainSync { }
         val app = target.applicationContext as InkApp
@@ -180,6 +183,110 @@ object ComputerVoiceServiceChecks {
                     } finally { image.recycle() }
                 }
                 tap("打开听书页")
+                if (voiceSettingsOnly) {
+                    // This check changes app voice preferences transiently, never on a real/personal phone.
+                    check(android.os.Build.HARDWARE.contains("ranchu") || android.os.Build.HARDWARE.contains("goldfish") ||
+                        android.os.Build.FINGERPRINT.startsWith("generic")) { "Disposable emulator required" }
+                    val client = ComputerVoiceClient(target)
+                    val oldChoice = client.threeChoice
+                    val oldEnabled = client.enabled
+                    var modelLineGeometry = false
+                    var narratorLineGeometry = false
+                    try {
+                        client.threeChoice = ThreeVoiceChoice()
+                        client.enabled = false
+                        touchTool("音色设置")
+                        await("Missing offline Qwen checkbox") { find("Qwen 模型") != null }
+                        await("Missing offline CosyVoice checkbox") { find("CosyVoice 模型") != null }
+                        val minTouch = (48 * target.resources.displayMetrics.density).toInt() - 2
+                        check(listOf("Qwen 模型", "CosyVoice 模型", "Qwen 人物音色", "CosyVoice 人物音色").all {
+                            bounds(it).height() >= minTouch
+                        })
+                        // Android exposes per-character geometry on supported Compose/accessibility versions.
+                        // A complete semantic label alone does not prove that the word rendered on one line.
+                        fun checkCosyLine(label: String): Boolean {
+                            val node = find(label) ?: return false
+                            val displayed = node.text?.toString().orEmpty()
+                            val start = displayed.indexOf("CosyVoice")
+                            if (start < 0) return false
+                            val key = android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
+                            val args = Bundle().apply {
+                                putInt(android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, start)
+                                putInt(android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, "CosyVoice".length)
+                            }
+                            if (!node.refreshWithExtraData(key, args)) return false
+                            val letters = node.extras.getParcelableArray(key)?.mapNotNull { it as? android.graphics.RectF }.orEmpty()
+                            if (letters.size != "CosyVoice".length) return false
+                            val maxHeight = letters.maxOf { it.height() }
+                            check(letters.all { it.width() > 0f && it.height() > 0f }) { "Clipped CosyVoice glyph" }
+                            check(letters.maxOf { it.centerY() } - letters.minOf { it.centerY() } <= maxHeight * .7f) {
+                                "CosyVoice wrapped onto multiple lines"
+                            }
+                            return true
+                        }
+                        modelLineGeometry = checkCosyLine("CosyVoice 模型")
+                        tap("Qwen 人物音色")
+                        await("Qwen character timbre subpanel missing") { find("返回音色设置") != null }
+                        check(!client.threeChoice.needsPreparation) { "Timbre arrow toggled model unexpectedly" }
+                        tap("返回音色设置")
+                        await("Model settings did not restore") { find("Qwen 模型") != null }
+                        tap("CosyVoice 人物音色")
+                        await("Cosy character timbre subpanel missing") { find("返回音色设置") != null }
+                        check(!client.threeChoice.needsPreparation)
+                        ParcelFileDescriptor.AutoCloseInputStream(runner.uiAutomation.executeShellCommand("input keyevent 4")).use { it.readBytes() }
+                        await("System back did not restore settings") { find("Qwen 模型") != null && find("返回音色设置") == null }
+                        tap("Qwen 模型")
+                        check(client.threeChoice.engines == setOf(ThreeEngine.QWEN))
+                        tap("CosyVoice 模型")
+                        check(client.threeChoice.engines == ThreeEngine.entries.toSet())
+                        check(client.threeChoice.narrator == ThreeEngine.COSY)
+                        narratorLineGeometry = checkCosyLine("CosyVoice 旁白")
+                        tap("Qwen 旁白音色")
+                        await("Qwen narrator subpanel missing") { find("返回音色设置") != null }
+                        check(client.threeChoice.narrator == ThreeEngine.COSY) { "Narrator arrow changed active narrator" }
+                        tap("返回音色设置")
+                        tap("CosyVoice 旁白音色")
+                        await("Cosy narrator subpanel missing") { find("返回音色设置") != null }
+                        check(client.threeChoice.narrator == ThreeEngine.COSY)
+                        tap("返回音色设置")
+                        tap("Qwen 旁白")
+                        check(client.threeChoice.narrator == ThreeEngine.QWEN)
+                        capture("voices-inline-dual")
+                        tap(target.getString(R.string.action_close))
+                        touchTool("边听边读")
+                        command(TtsService.ACTION_STOP)
+                        await("Could not stop sample playback") { !TtsBus.state.value.active }
+                        val label = target.getString(R.string.reader_read_aloud)
+                        Thread.sleep(500)
+                        if (find(label) == null) {
+                            val metrics = target.resources.displayMetrics
+                            touch(metrics.widthPixels / 2, metrics.heightPixels / 2)
+                        }
+                        tap(label)
+                        await("Missing reader-sheet Qwen") { find("Qwen 模型") != null }
+                        await("Missing reader-sheet CosyVoice") { find("CosyVoice 模型") != null }
+                        await("Missing reader-sheet start button") { find(target.getString(R.string.sheets_tts_start)) != null }
+                        check(!TtsBus.state.value.active) { "Opening initial read-aloud settings must not start playback" }
+                        check(client.threeChoice.narrator == ThreeEngine.QWEN)
+                        tap("CosyVoice 人物音色")
+                        await("Reader timbre subpanel missing") { find("返回音色设置") != null }
+                        check(client.threeChoice.engines == ThreeEngine.entries.toSet())
+                        capture("reader-timbre-subpanel")
+                        tap("返回音色设置")
+                        capture("reader-voices-inline")
+                        tap("Qwen 模型")
+                        check(client.threeChoice.engines == setOf(ThreeEngine.COSY))
+                        tap("CosyVoice 模型")
+                        check(!client.threeChoice.needsPreparation)
+                        tap(target.getString(R.string.action_close))
+                    } finally {
+                        client.threeChoice = oldChoice
+                        client.enabled = oldEnabled
+                    }
+                    output.putString("stream", "PASS: offline model checkboxes and independent timbre arrows, 48dp minimum, subpanel top/system back, persistent dual/individual settings, narrator selection, reader/listening entry, paused/initial settings without autoplay, unselect returns to single; CosyVoice glyph-line geometry model=$modelLineGeometry narrator=$narratorLineGeometry (false = unavailable from accessibility)")
+                    runner.finish(Activity.RESULT_OK, output)
+                    return
+                }
                 tap("更多")
                 tap("听书背景")
                 tap("暮海")
