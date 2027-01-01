@@ -8,6 +8,9 @@ import array,hashlib,io,json,math,os,re,secrets,shutil,stat,subprocess,threading
 from datetime import datetime,timezone
 
 MAX_TEXT=20000; MAX_JOBS=32; MAX_STORAGE=512*1024*1024
+# Two copies of UTF-8 text (including JSON escapes), receipts at the shortest
+# legal split, plus options and result metadata. Same budget for read/write.
+MAX_JOB_BYTES = MAX_TEXT * 12 + ((MAX_TEXT // 36) + 1) * 512 + 65536
 ID=re.compile(r"[a-f0-9]{32}\Z")
 CHUNK_NAME=re.compile(r"part-[0-9]{5}\.wav\Z")
 NOW=lambda:datetime.now(timezone.utc).isoformat()
@@ -90,7 +93,7 @@ class TextStudio:
         self.root=Path(root);self.worker=worker;self.palette=palette
         self.playback_busy=playback_busy;self.system_synth=system_synth
         self._ffmpeg=ffmpeg;self._ffmpeg_checked=ffmpeg is not None
-        self.lock=threading.RLock();self.jobs={};self.loaded=False
+        self.lock=threading.RLock();self.jobs={};self.loaded=False;self.unavailable=[]
         self.active=None;self.cancelled=threading.Event();self.stopped=threading.Event();self.thread=None
         self.current_piece=None;self.encoder=None;self.downloads={}
 
@@ -105,25 +108,36 @@ class TextStudio:
         if p.parent.resolve()!=self.root.resolve() or not safe_dir(p):raise ValueError("unsafe studio job directory")
         return p
     def _save(self,j):
-        j["updatedAt"]=NOW();atomic_bytes(self._dir(j["id"])/"job.json",json.dumps(j,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf8"))
+        j["updatedAt"]=NOW()
+        data=json.dumps(j,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf8")
+        if len(data)>MAX_JOB_BYTES:
+            raise StudioError("任务记录过大，未覆盖原记录","metadata_limit",409)
+        atomic_bytes(self._dir(j["id"])/"job.json",data)
     def _load(self):
         with self.lock:
             if self.loaded:return
-            self.loaded=True
+            self.unavailable = []
             if not self.root.exists():return
             if not safe_dir(self.root) or not safe_dir(self.root.parent):raise ValueError("unsafe studio directory")
-            for p in sorted(self.root.iterdir())[:MAX_JOBS*2]:
+            for p in sorted(self.root.iterdir()):
+                if re.fullmatch(r"[.]deleting-[a-f0-9]{32}",p.name):
+                    if not self._purge(p):self.unavailable.append(p.name)
+                    continue
+                if not ID.fullmatch(p.name) or p.name in self.jobs:continue
                 try:
-                    if not ID.fullmatch(p.name) or not safe_dir(p):continue
+                    if not safe_dir(p):raise ValueError()
                     f=p/"job.json"
-                    if regular(f).st_size>240000:continue
+                    if regular(f).st_size>MAX_JOB_BYTES:raise ValueError()
                     j=json.loads(f.read_text(encoding="utf8"))
-                    if not self._valid_job(j,p.name):continue
+                    if not self._valid_job(j,p.name):raise ValueError()
                     if j["status"] in ACTIVE:
                         j.update(status="cancelled",error="服务曾退出；可恢复已验证片段",waitingReason=None)
                         self._save(j)
                     self.jobs[j["id"]]=j
-                except (OSError,ValueError,KeyError,TypeError):continue
+                except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError,StudioError):
+                    self.unavailable.append(p.name)
+            # Retry only missing records. Never reclassify a live job as cancelled.
+            self.loaded=not self.unavailable
 
     def _valid_job(self,j,id):
         try:
@@ -204,7 +218,11 @@ class TextStudio:
         return row
     def listing(self):
         self._load()
-        with self.lock:return dict(jobs=[self._summary(j) for j in sorted(self.jobs.values(),key=lambda x:x["createdAt"],reverse=True)])
+        with self.lock:
+            result=dict(jobs=[self._summary(j) for j in sorted(self.jobs.values(),key=lambda x:x["createdAt"],reverse=True)])
+            if self.unavailable:
+                result["unavailable"] = self.unavailable[:MAX_JOBS]
+            return result
     def detail(self,id):
         with self.lock:return dict(job=self._summary(self._get(id),True))
     def status(self,id):
@@ -213,7 +231,7 @@ class TextStudio:
     def _storage(self,extra=0):
         self._ensure_root();used=0
         for p in self.root.iterdir():
-            if ID.fullmatch(p.name) and safe_dir(p):
+            if (ID.fullmatch(p.name) or re.fullmatch(r"[.]deleting-[a-f0-9]{32}",p.name)) and safe_dir(p):
                 for f in p.iterdir():
                     if f.is_file():used+=regular(f).st_size
         if used+extra>MAX_STORAGE or shutil.disk_usage(self.root).free<extra+64*1024*1024:raise StudioError("本机语音历史空间不足，请删除不需要的历史","storage_full",409)
@@ -229,7 +247,13 @@ class TextStudio:
             chunks=split_text(text,self._cap(options["engine"]));now=NOW()
             j=dict(schema=1,id=id,text=text,options=options,chunks=chunks,parts=[None]*len(chunks),backendRecipe=backend,recipeSha=self._recipe_sha(text,options,backend),
                    status="queued",createdAt=now,updatedAt=now,error=None,waitingReason=None,result={})
-            self._save(j);self.jobs[id]=j;self._start(j)
+            try:self._save(j)
+            except Exception:
+                self.loaded=False
+                try:p.rmdir()
+                except OSError:pass
+                raise
+            self.jobs[id]=j;self._start(j)
             return dict(job=self._summary(j))
     def _start(self,j):
         self.cancelled.clear();self.active=j["id"];self.thread=threading.Thread(target=self._run,args=(j,),daemon=True,name="text-studio-job");self.thread.start()
@@ -393,9 +417,13 @@ class TextStudio:
 
     def _mp3(self,j):
         if not self._ffmpeg:raise StudioError("本机 FFmpeg 不可用，已保留 WAV","format_unavailable",503)
-        self._verify_result(j);p=self._dir(j["id"]);self._storage(4*1024*1024)
+        self._verify_result(j);p=self._dir(j["id"])
         tmp=p/(".write-"+secrets.token_hex(12)+".tmp")
-        expected=j["result"]["wav"]["durationSeconds"]
+        # Match libmp3lame's 96 kbps output, with frame rounding and header reserve.
+        with wave.open(str(p/"result.wav"),"rb") as wav:
+            expected=wav.getnframes()/wav.getframerate()
+        estimate=math.ceil(expected * 12000) + 256 * 1024
+        self._storage(estimate)
         try:
             self._wait_playback(j)
             args=[self._ffmpeg,"-nostdin","-hide_banner","-loglevel","error","-y","-i",str(p/"result.wav"),"-threads","1","-codec:a","libmp3lame","-b:a","96k","-f","mp3",str(tmp)]
@@ -405,6 +433,8 @@ class TextStudio:
                 while proc.poll() is None:
                     if self._aborted():raise InterruptedError()
                     if self.playback_busy():raise StudioError("原听书优先，已保留WAV，可恢复MP3导出","reader_busy",409)
+                    if shutil.disk_usage(p).free < 64*1024*1024 or (tmp.exists() and regular(tmp).st_size>estimate):
+                        raise StudioError("导出空间不足，已保留 WAV","storage_full",409)
                     if time.monotonic()>deadline:raise TimeoutError("MP3 timeout")
                     self.cancelled.wait(.2)
                 if proc.returncode!=0 or regular(tmp).st_size<128:raise ValueError("MP3 failed")
@@ -451,16 +481,39 @@ class TextStudio:
                 return self._Download(self,id,f),r["bytes"],"audio/wav" if fmt=="wav" else "audio/mpeg"
             except (OSError,ValueError,KeyError,TypeError):raise StudioError("保存的音频核验失败","corrupt",409)
 
+    @staticmethod
+    def _owned_files(p):
+        if not safe_dir(p):raise ValueError("unsafe studio directory")
+        files=list(p.iterdir())
+        for f in files:
+            if f.name not in ("job.json","result.wav","result.mp3") and not CHUNK_NAME.fullmatch(f.name) and not re.fullmatch(r"[.]write-[a-f0-9]{24}[.]tmp",f.name):
+                raise StudioError("目录含非工作室文件，拒绝删除","unsafe",409)
+            regular(f)
+        return files
+
+    def _purge(self,p):
+        try:
+            for f in self._owned_files(p):f.unlink()
+            p.rmdir()
+            return True
+        except (OSError,ValueError,StudioError):
+            return False
+
     def delete(self,id):
         with self.lock:
-            j=self._get(id)
+            self._get(id)
             if self.active==id or self.downloads.get(id,0):raise StudioError("任务正在运行或下载，请稍候","busy",409)
-            p=self._dir(id);files=list(p.iterdir())
-            for f in files:
-                if f.name not in ("job.json","result.wav","result.mp3") and not CHUNK_NAME.fullmatch(f.name) and not re.fullmatch(r"\.write-[a-f0-9]{24}\.tmp",f.name):raise StudioError("目录含非工作室文件，拒绝删除","unsafe",409)
-                regular(f)
-            for f in files:f.unlink()
-            p.rmdir();self.jobs.pop(id,None);return dict(deleted=True)
+            p=self._dir(id)
+            self._owned_files(p)
+            trash=self.root/(".deleting-"+id)
+            # A failed rename leaves the whole job usable. After rename the job
+            # is logically gone; interrupted cleanup can finish on the next load.
+            p.rename(trash)
+            self.jobs.pop(id,None)
+            if not self._purge(trash):
+                self.loaded=False
+                return dict(deleted=True,cleanupPending=True)
+            return dict(deleted=True)
 
     def close(self):
         self.stopped.set();self.cancelled.set()

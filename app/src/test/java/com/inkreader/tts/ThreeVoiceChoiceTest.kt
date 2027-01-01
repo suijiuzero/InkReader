@@ -35,6 +35,7 @@ class ThreeVoiceChoiceTest {
         assertEquals(ThreeEngine.QWEN, changed.cast)
         val cosy = changed.toggle(ThreeEngine.QWEN, false)
         assertEquals(ThreeEngine.COSY, cosy.narrator)
+        assertEquals(ThreeEngine.QWEN, cosy.toggle(ThreeEngine.QWEN, true).narrator)
         assertEquals(ThreeEngine.COSY, cosy.cast)
         assertEquals(cosy, cosy.chooseNarrator(ThreeEngine.QWEN))
         assertFalse(cosy.toggle(ThreeEngine.COSY, false).needsPreparation)

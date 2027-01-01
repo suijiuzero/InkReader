@@ -119,6 +119,11 @@ object ComputerVoiceServiceChecks {
                 await("Not paused") { !TtsBus.state.value.playing }
                 runner.runOnMainSync { TtsService.seek(target, bookId, 0, Int.MAX_VALUE) }
                 await("Seek failed") { TtsBus.state.value.let { it.body.isNotBlank() && it.sentenceEnd >= it.body.trimEnd().lastIndex } }
+                val lastSentence = TtsBus.state.value.sentenceStart
+                command(TtsService.ACTION_PREV)
+                await("Paused skip didn't publish") { TtsBus.state.value.let { !it.playing && it.sentenceStart < lastSentence } }
+                command(TtsService.ACTION_NEXT)
+                await("Paused skip didn't return") { TtsBus.state.value.let { !it.playing && it.sentenceStart == lastSentence } }
                 fun find(label: String): android.view.accessibility.AccessibilityNodeInfo? {
                     if (android.os.Build.VERSION.SDK_INT >= 33) runner.uiAutomation.clearCache()
                     fun match(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
@@ -262,7 +267,8 @@ object ComputerVoiceServiceChecks {
                             val metrics = target.resources.displayMetrics
                             touch(metrics.widthPixels / 2, metrics.heightPixels / 2)
                         }
-                        tap(label)
+                        val control = bounds(label)
+                        touch(control.centerX(), control.centerY(), control.centerX(), control.centerY(), 800, swipe = true)
                         await("Missing reader-sheet Qwen") { find("Qwen 模型") != null }
                         await("Missing reader-sheet CosyVoice") { find("CosyVoice 模型") != null }
                         await("Missing reader-sheet start button") { find(target.getString(R.string.sheets_tts_start)) != null }
@@ -468,9 +474,20 @@ object ComputerVoiceServiceChecks {
                 touchTool("边听边读")
                 tap("继续播放")
                 await("Resume failed") { TtsBus.state.value.playing }
-                command(TtsService.ACTION_STOP)
-                await("Stop failed") { !TtsBus.state.value.active }
-                output.putString("stream", "PASS: flat five-icon equal 48dp toolbar, direct tools, active timer, original indentation, 3s idle, preview seek+play, reopen and playback cursor")
+                command(TtsService.ACTION_PAUSE)
+                await("Pause before edit failed") { !TtsBus.state.value.playing }
+                val old = runBlocking { container.repo.chapters(bookId).last() }
+                runBlocking { container.repo.moveChapter(bookId, old.id, -1) }
+                await("Paused playback not remapped") {
+                    TtsBus.state.value.let { it.active && !it.playing && it.chapterIndex == 0 && it.chapterTitle == old.title }
+                }
+                runBlocking {
+                    container.repo.updateProgress(bookId, 1, 0, .95f, expected = old)
+                    check(container.repo.book(bookId)?.lastChapterIndex == 0)
+                    container.repo.deleteBook(bookId)
+                }
+                await("Deleted book remained active") { !TtsBus.state.value.active }
+                output.putString("stream", "PASS: paused skip, reorder, stale progress, deletion, flat five-icon equal 48dp toolbar, direct tools, active timer, original indentation, 3s idle, preview seek+play, reopen and playback cursor")
                 runner.finish(Activity.RESULT_OK, output)
                 return
             }

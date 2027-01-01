@@ -28,10 +28,7 @@ $languages = @('zh-CN','en-US')
 if ($null -ne $japanese) { $languages += 'ja-JP' }
 $models = @('auto','xiaoxiao')
 if ($null -ne $nanami) { $models += 'nanami' }
-$audioDir = Join-Path $PSScriptRoot '.runtime\audio'
-[IO.Directory]::CreateDirectory($audioDir) | Out-Null
 while ($null -ne ($line = [Console]::ReadLine())) {
-    $path = Join-Path $audioDir (([Guid]::NewGuid().ToString('N')) + '.wav')
     $stream = $null
     $failure = 'request_invalid'
     try {
@@ -58,8 +55,12 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         }
         $voice.Voice = $selected
         $failure = 'sapi_output_failed'
-        $stream = New-Object -ComObject SAPI.SpFileStream
-        $stream.Open($path, 3, $false)
+        # Keep speech entirely in memory, including when the worker is preempted.
+        $stream = New-Object -ComObject SAPI.SpMemoryStream
+        $format = New-Object -ComObject SAPI.SpAudioFormat
+        $format.Type = 22  # SAFT22kHz16BitMono
+        $stream.Format = $format
+        $voice.AllowAudioOutputFormatChangesOnNextSet = $false
         $voice.AudioOutputStream = $stream
         $voice.Rate = [int][Math]::Round([Math]::Log([double]$request.rate, 2) * 5)
         $pitch = [int][Math]::Round([Math]::Log([double]$request.pitch, 2) * 10)
@@ -71,15 +72,34 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         $xml = '<pitch absmiddle="' + $pitch + '">' + $escaped + '</pitch>'
         $failure = 'sapi_speak_failed'
         $voice.Speak($xml, 8) | Out-Null
-        $stream.Close()
-        $stream = $null
         $failure = 'sapi_read_failed'
-        $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
+        [byte[]]$pcm = $stream.GetData()
+        if ($pcm.Length -eq 0 -or $pcm.Length % 2 -ne 0) { throw 'Invalid PCM' }
+        $buffer = [IO.MemoryStream]::new()
+        $writer = [IO.BinaryWriter]::new($buffer)
+        try {
+            $writer.Write([Text.Encoding]::ASCII.GetBytes('RIFF'))
+            $writer.Write([int](36 + $pcm.Length))
+            $writer.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt '))
+            $writer.Write([int]16)
+            $writer.Write([int16]1)
+            $writer.Write([int16]1)
+            $writer.Write([int]22050)
+            $writer.Write([int]44100)
+            $writer.Write([int16]2)
+            $writer.Write([int16]16)
+            $writer.Write([Text.Encoding]::ASCII.GetBytes('data'))
+            $writer.Write([int]$pcm.Length)
+            $writer.Write($pcm)
+            $writer.Flush()
+            $encoded = [Convert]::ToBase64String($buffer.ToArray())
+        } finally { $writer.Dispose(); $buffer.Dispose() }
         [Console]::WriteLine((@{ok=$true; audio=$encoded; voice=$name; source=$source; languages=$languages; models=$models; three_voice=($null -ne $male -and $null -ne $female)} | ConvertTo-Json -Compress))
     } catch {
         [Console]::WriteLine((@{ok=$false; error=$failure; hresult=[int]$_.Exception.HResult} | ConvertTo-Json -Compress))
     } finally {
-        if ($null -ne $stream) { try { $stream.Close() } catch {} }
-        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+        if ($null -ne $stream) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($stream) }
+        $pcm = $null
+        $encoded = $null
     }
 }

@@ -113,7 +113,7 @@ class BridgeTest(unittest.TestCase):
             try:
                 client.request('GET', '/', headers={'Host': f'127.0.0.1:{self.server.server_port}'})
                 page = client.getresponse().read().decode('utf-8')
-                self.assertIn(self.server.console_token, page)
+                self.assertNotIn(self.server.console_token, page)
             finally:
                 client.close()
             with patch('bridge.save_config') as saved:
@@ -162,40 +162,39 @@ class BridgeTest(unittest.TestCase):
         import subprocess
         import tempfile
         from pathlib import Path
-        from http.server import BaseHTTPRequestHandler, HTTPServer
-        reply = {'service': 'other', 'id': 'fixture-id'}
-        class Health(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-            def do_GET(self):
-                data = json.dumps(reply).encode()
-                self.send_response(200); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
-        server = HTTPServer(('127.0.0.1', 0), Health)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            with tempfile.TemporaryDirectory(prefix='ink-voice-audit-') as folder:
-                root = Path(folder)
-                (root / 'config.json').write_text(json.dumps({'key': 'fixture-key', 'id': 'fixture-id'}))
-                script = root / 'probe.ps1'
-                script.write_text("param($launcher,$runtimeDir,[int]$port)\n"
-                    "$ast=[System.Management.Automation.Language.Parser]::ParseFile($launcher,[ref]$null,[ref]$null)\n"
-                    "$configPath=Join-Path $runtimeDir 'config.json'\n"
-                    "foreach($name in @('Get-VoiceConfig','Get-VoiceHealth')){\n"
-                    "  $fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)\n"
-                    "  Invoke-Expression $fn.Extent.Text\n}\n"
-                    "$health=Get-VoiceHealth $port\n[bool]$health\nif($health){[bool]$health.consoleLifecycle}\n")
-                def probe():
-                    return subprocess.check_output(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script),
-                        str(Path(__file__).with_name('Start-MoYueVoice.ps1')), str(root), str(server.server_port)], text=True).strip()
-                self.assertEqual(probe(), 'False')
-                reply['service'] = 'INKREADER_VOICE_V1'
-                self.assertEqual(probe().splitlines(), ['True','False'])
-                reply['consoleLifecycle'] = True
-                self.assertEqual(probe().splitlines(), ['True','True'])
-                reply['id'] = 'other'
-                self.assertEqual(probe(), 'False')
-        finally:
-            server.shutdown(); server.server_close()
+        from unittest.mock import patch
+        from bridge import ConsoleGate
+        import re
+        server = self.server
+        with tempfile.TemporaryDirectory(prefix="ink-voice-owner-") as folder:
+            root = Path(folder)
+            config = server.config
+            (root / "config.json").write_text(json.dumps(config))
+            script = root / "probe.ps1"
+            script.write_text(r"""
+param($launcher,$runtimeDir,[int]$port)
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($launcher,[ref]$null,[ref]$null)
+$configPath=Join-Path $runtimeDir 'config.json'
+foreach($name in @('Get-VoiceConfig','Get-LauncherSignature','Get-VoiceHealth')){
+  $fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
+  Invoke-Expression $fn.Extent.Text
+}
+$health=Get-VoiceHealth $port
+if($health){$health.Ticket}
+""",encoding="utf8")
+            def probe():
+                return subprocess.check_output(["powershell","-NoProfile","-ExecutionPolicy","Bypass","-File",str(script),
+                    str(Path(__file__).with_name("Start-MoYueVoice.ps1")),str(root),str(server.server_port)],
+                    env=dict(os.environ, LOCALAPPDATA=folder),text=True).strip()
+            with patch.dict(os.environ,LOCALAPPDATA=folder):
+                self.assertFalse(probe())
+                ConsoleGate().publish(config["id"],server.server_port)
+                self.assertFalse(probe())
+                server.console_gate.publish(config["id"],server.server_port)
+                grant=probe()
+                self.assertTrue(server.console_gate.redeem(grant))
+                self.assertFalse(server.console_gate.redeem(grant))
+                self.assertNotIn(config["key"],grant)
 
     def test_launcher_rejects_unowned_script_names(self):
         import os, subprocess, tempfile
@@ -242,7 +241,7 @@ $ast=[System.Management.Automation.Language.Parser]::ParseFile($launcher,[ref]$n
 $fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Stop-IdleManagedVoice'},$true)
 Invoke-Expression $fn.Extent.Text
 function Get-ExactLegacyOwner([int]$port) { [pscustomobject]@{ProcessId=1234;CreationDate='fixture'} }
-function Invoke-RestMethod { param($Uri,$TimeoutSec) if($Uri -notlike '*/local/status'){throw 'Unexpected control action'}; [pscustomobject]@{console=[pscustomobject]@{closing=$true;tabs=0}} }
+function Invoke-RestMethod { param($Uri,$TimeoutSec,$MaximumRedirection) if($Uri -notlike '*/local/status'){throw 'Unexpected control action'}; [pscustomobject]@{console=[pscustomobject]@{closing=$true;tabs=0}} }
 function Wait-OriginalVoiceExit($owner,[int]$port) { if($owner.ProcessId -ne 1234 -or $port -ne 37262){throw 'Wrong process or port'}; $true }
 Stop-IdleManagedVoice 37262
 """,encoding='utf8')

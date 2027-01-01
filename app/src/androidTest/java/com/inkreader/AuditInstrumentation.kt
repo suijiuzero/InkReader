@@ -87,6 +87,10 @@ class AuditInstrumentation : Instrumentation() {
             finish(if (cleaned) code else 0, data)
         }
         try {
+            if (auditArguments?.getString("mergeStats") == "true") {
+                val report = runBlocking { LibraryToolsChecks.mergeStats(isolated) }
+                results.putString("stream", report.toString(2)); finishAudit(-1, results); return
+            }
             if (auditArguments?.getString("libraryTools") == "true") {
                 val report = runBlocking { LibraryToolsChecks.run(isolated) }
                 results.putString("stream", report.toString(2)); finishAudit(-1, results); return

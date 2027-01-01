@@ -69,7 +69,7 @@ function set(id,v){el(id).textContent=v}
 function engine(id,o){o=o||{};const root=el(id);root.querySelectorAll("[data-k]").forEach(e=>{const k=e.dataset.k,v=o[k];if(k==="status"){e.textContent=names[v]||"待确认";e.dataset.state=v||"unknown"}else if(k==="lastMs"){e.textContent=duration(v)}else if(k==="lastReason"){e.textContent=reasonNames[v]||""}else if(k==="running"){e.textContent=v===true?"1":v===false?"0":"—"}else{e.textContent=number(v)}})}
 let pendingPoll=false;
 async function refresh(){if(pendingPoll)return;pendingPoll=true;try{
- const r=await fetch("/local/status",{cache:"no-store"});if(!r.ok)throw Error();const x=await r.json(),p=x.playback||{},c=x.cache||{},eng=x.engines||{},q=eng.qwen||{},v=eng.cosy||{};
+ const r=await fetch("/local/status",{cache:"no-store",headers:{"X-InkReader-Console":csrf}});if(!r.ok)throw Error();const x=await r.json(),p=x.playback||{},c=x.cache||{},eng=x.engines||{},q=eng.qwen||{},v=eng.cosy||{};
  el("connection").dataset.offline="false";set("connected","服务在线");
  const sec=x.uptimeSeconds||0;set("uptime",Math.floor(sec/3600)+"h "+Math.floor(sec/60)%60+"m");
  set("pending",number((q.queued||0)+(v.queued||0)));set("queueLimit",number(x.queueLimit));set("cached",number(c.entries));set("neural",number(p.neural));set("fallback",number(p.fallback));
@@ -112,4 +112,35 @@ el("exitService").addEventListener("click",async()=>{if(!confirm("退出电脑�
  try{const r=await consolePost("exit");if(!r.ok)throw Error();stopTab();set("consoleNote","正在退出电脑语音服务…");el("exitService").disabled=true}catch(e){set("consoleNote","退出失败，可稍后重试")}})
 startTab();refresh();setInterval(refresh,2000);
 @STUDIO_JS@
+</script></body></html>"""
+
+# No console credential or local configuration is embedded in this public shell.
+BOOTSTRAP = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<title>墨阅 · 电脑语音</title><body>
+<p id="note">请从墨阅电脑语音启动器打开控制台。</p>
+<script>
+(async () => {
+  const args = new URLSearchParams(location.hash.slice(1));
+  const launch = args.get("launch");
+  if (launch) history.replaceState(null, "", args.has("studio") ? "/#studio" : "/");
+  let token = sessionStorage.getItem("ink-console");
+  if (launch) {
+    const grant = await fetch("/local/console/claim", {
+      method:"POST", headers:{"X-InkReader-Launch":launch}, cache:"no-store"
+    });
+    if (!grant.ok) throw Error();
+    token = (await grant.json()).token;
+  }
+  if (!token) return;
+  const page = await fetch("/", {headers:{"X-InkReader-Console":token},cache:"no-store"});
+  if (!page.ok || page.headers.get("X-InkReader-Page") !== "1") throw Error();
+  const html = await page.text();
+  sessionStorage.setItem("ink-console",token);
+  document.open();
+  document.write(html);
+  document.close();
+})().catch(() => {
+  sessionStorage.removeItem("ink-console");
+  document.getElementById("note").textContent="入口已失效，请重新运行墨阅电脑语音启动器。";
+});
 </script></body></html>"""

@@ -85,7 +85,7 @@ class BookRepository(context: Context) {
         appContext.contentResolver.openInputStream(uri)!!.use { archive.restore(it) }
     } }
     suspend fun undoAvailable(bookId: Long): Boolean = withContext(Dispatchers.IO) { undo.available(bookId) }
-    suspend fun undoBookChange(bookId: Long): Int = bookWrite(bookId) { runInterruptible { undo.restore(bookId) } }
+    suspend fun undoBookChange(bookId: Long): Int = bookWrite(bookId, changesText = true) { runInterruptible { undo.restore(bookId) } }
     val recognitionCacheHits: Int get() = indexedTxt.cacheHits
     suspend fun recognitionPage(uri: Uri, options: SplitOptions, query: String, page: Int, doubtsOnly: Boolean,
         snapshot: String = ""): com.inkreader.parse.RecognitionBrowser.Page = withContext(Dispatchers.IO) {
@@ -144,8 +144,46 @@ class BookRepository(context: Context) {
     private val writes = BookWriteGate()
     private val progressClock = ProgressClock()
     fun newProgressToken(bookId: Long): Long = progressClock.next(bookId)
-    private suspend fun <T> bookWrite(bookId: Long, block: suspend () -> T): T =
-        withContext(Dispatchers.IO) { writes.write(bookId) { progressClock.next(bookId); block() } }
+    // Installed only for the lifetime of the service. The returned callback runs
+    // after the file and SQL changes (or rollback), before the next writer.
+    internal data class PlaybackEdit(
+        val chapter: Chapter?, val offset: Int, val progress: Float, val reload: () -> Unit
+    )
+    @Volatile internal var pausePlaybackForEdit: ((Long) -> PlaybackEdit?)? = null
+
+    internal suspend fun playbackSnapshot(id: Long) = withContext(Dispatchers.IO) {
+        writes.write(id) { db.getBook(id) to chapters(id) }
+    }
+
+    private suspend fun <T> bookWrite(bookId: Long, changesText: Boolean = false, block: suspend () -> T): T =
+        withContext(Dispatchers.IO) {
+            writes.write(bookId) {
+                progressClock.next(bookId)
+                if (!changesText || pausePlaybackForEdit == null) return@write block()
+                var paused: PlaybackEdit? = null
+                try {
+                    // Assign within the dispatched block so cancellation during the
+                    // handoff cannot leave the service suspended indefinitely.
+                    withContext(Dispatchers.Main.immediate) {
+                        paused = pausePlaybackForEdit?.invoke(bookId)
+                    }
+                    paused?.let { snapshot ->
+                        val chapter = snapshot.chapter
+                        if (chapter != null && matchesChapter(bookId, chapter.indexInBook, chapter)) {
+                            db.updateProgress(bookId, chapter.indexInBook, snapshot.offset, snapshot.progress, recordRead = false)
+                        }
+                    }
+                    block()
+                } finally {
+                    paused?.let { snapshot ->
+                        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) { snapshot.reload() }
+                    }
+                }
+            }
+        }
+
+    private fun matchesChapter(bookId: Long, index: Int, expected: Chapter): Boolean =
+        db.chapterOf(bookId, expected.id)?.let { it.indexInBook == index && it.fileName == expected.fileName } == true
 
     private fun chapterBook(id: Long): Long? = db.readableDatabase.rawQuery(
         "SELECT book_id FROM chapters WHERE id=?", arrayOf(id.toString())
@@ -256,7 +294,7 @@ class BookRepository(context: Context) {
             }
             cancellation.ensureActive(); check(units.isNotEmpty())
             if (totalChars == book.totalChars.toLong()) throw ParseException(ParseErrorCode.NO_CONTENT)
-            refreshStats(bookId)
+            db.updateBookStats(bookId, firstIndex + inserted.size, totalChars.toInt())
             recordImportReceipt(receipt, bookId, inserted.map { it.first })
         } } catch (t: Throwable) { staged.forEach { files.deleteChapter(it) }; throw t }
         return inserted
@@ -1061,7 +1099,7 @@ class BookRepository(context: Context) {
         } catch (error: Throwable) { files.deleteChapter(fileName); throw error }
     }
 
-    suspend fun addEmptyChapter(bookId: Long, title: String): Long = bookWrite(bookId) {
+    suspend fun addEmptyChapter(bookId: Long, title: String): Long = bookWrite(bookId, changesText = true) {
         val fileName = files.newFileName()
         try {
             db.inTransaction {
@@ -1089,12 +1127,11 @@ class BookRepository(context: Context) {
         fileOrder: ImportOrder = ImportOrder.AUTO,
         receipt: String = "",
         onProgress: (String, Float) -> Unit = { _, _ -> }
-    ): List<String> = bookWrite(bookId) {
+    ): List<String> = bookWrite(bookId, changesText = true) {
         require(receipt.isEmpty() || uris.size == 1)
         val cancellation = currentCoroutineContext()
         val errors = ArrayList<String>()
-        val chapters = db.chaptersOf(bookId)
-        var index = chapters.size
+        var index = checkNotNull(db.getBook(bookId)).totalChapters
         val total = uris.size.coerceAtLeast(1)
         val inserted = ArrayList<Pair<Long, String>>()
         for ((i, uri) in uris.withIndex()) {
@@ -1126,9 +1163,12 @@ class BookRepository(context: Context) {
             val fileTitle = ChapterSplitter.titleFromFileName(name)
             val units = splitUnitsWithVolume(parsed, fileTitle, splitOptions)
             db.inTransaction {
+            var totalChars = checkNotNull(db.getBook(bookId)).totalChars.toLong()
             for (u in units) {
                 cancellation.ensureActive()
                 val body = prepareBody(parsed.sourceType, u.content, parsed.images)
+                totalChars += body.text.length
+                if (totalChars > Int.MAX_VALUE) throw ParseException(ParseErrorCode.TOO_LARGE)
                 val fileName = files.newFileName()
                 staged += fileName
                 writeChapter(fileName, body)
@@ -1144,7 +1184,7 @@ class BookRepository(context: Context) {
                 check(newId > 0) { "insertChapter failed" }
                 pendingInserted += newId to u.title
             }
-            refreshStats(bookId)
+            db.updateBookStats(bookId, index, totalChars.toInt())
             recordImportReceipt(receipt, bookId, pendingInserted.map { it.first })
             }
             inserted += pendingInserted
@@ -1159,7 +1199,6 @@ class BookRepository(context: Context) {
         }
         if (fileOrder == ImportOrder.AUTO) insertByChapterOrder(bookId, inserted)
         onProgress(appContext.getString(R.string.repo_stage_done), 1f)
-        refreshStats(bookId)
         errors
     }
 
@@ -1206,7 +1245,7 @@ class BookRepository(context: Context) {
     }
 
     /** Conservative ordering for automatic import. */
-    suspend fun autoSortChapters(bookId: Long): Int = bookWrite(bookId) {
+    suspend fun autoSortChapters(bookId: Long): Int = bookWrite(bookId, changesText = true) {
         val all = db.chaptersOf(bookId)
         if (all.size <= 1 || hasStructuredOrder(bookId, all)) return@bookWrite all.size
         val numbers = all.map { ChapterSplitter.ordinaryChapterSortNumber(it.title) }
@@ -1233,7 +1272,7 @@ class BookRepository(context: Context) {
     enum class ChapterSortResult { SORTED, ALREADY_SORTED, NOT_ENOUGH_NUMBERS, AMBIGUOUS_NUMBERING }
 
     /** User-requested sorting preserves volume runs and anchors special/unnumbered chapter groups. */
-    suspend fun sortChaptersByTitle(bookId: Long): ChapterSortResult = bookWrite(bookId) {
+    suspend fun sortChaptersByTitle(bookId: Long): ChapterSortResult = bookWrite(bookId, changesText = true) {
         val chapters = db.chaptersOf(bookId).map {
             it.copy(volume = ChapterSplitter.storedVolumeForChapter(it.title, it.volume, it.sourceName))
         }
@@ -1268,7 +1307,7 @@ class BookRepository(context: Context) {
      * 将 [chapterId] 并入上一章末尾，并把本章内的所有书签、标签、高亮、笔记无损平移到上一章
      * （偏移自动加上 `上一章字数 + 2`）。后续章节的批注章号同步 -1。
      */
-    suspend fun mergeChapterWithPrev(bookId: Long, chapterId: Long): Boolean = bookWrite(bookId) { runInterruptible {
+    suspend fun mergeChapterWithPrev(bookId: Long, chapterId: Long): Boolean = bookWrite(bookId, changesText = true) { runInterruptible {
         val all = db.chaptersOf(bookId)
         val currIdx = all.indexOfFirst { it.id == chapterId }
         if (currIdx <= 0) return@runInterruptible false
@@ -1325,7 +1364,7 @@ class BookRepository(context: Context) {
     /**
      * 将 [chapterId] 并入下一章开头（等价于把下一章并入本章末尾），批注无损迁移。
      */
-    suspend fun mergeChapterWithNext(bookId: Long, chapterId: Long): Boolean = bookWrite(bookId) {
+    suspend fun mergeChapterWithNext(bookId: Long, chapterId: Long): Boolean = bookWrite(bookId, changesText = true) {
         val all = db.chaptersOf(bookId)
         val currIdx = all.indexOfFirst { it.id == chapterId }
         if (currIdx < 0 || currIdx >= all.lastIndex) return@bookWrite false
@@ -1345,7 +1384,7 @@ class BookRepository(context: Context) {
         chapterId: Long,
         splitOffset: Int,
         customNewTitle: String? = null
-    ): Long? = bookWrite(bookId) { runInterruptible {
+    ): Long? = bookWrite(bookId, changesText = true) { runInterruptible {
         val all = db.chaptersOf(bookId)
         val currIdx = all.indexOfFirst { it.id == chapterId }
         if (currIdx < 0) return@runInterruptible null
@@ -1465,7 +1504,7 @@ class BookRepository(context: Context) {
         bookId: Long,
         options: SplitOptions,
         onProgress: (Float) -> Unit = {}
-    ): Int = bookWrite(bookId) { runInterruptible { resplitInternal(bookId, options, onProgress) } }
+    ): Int = bookWrite(bookId, changesText = true) { runInterruptible { resplitInternal(bookId, options, onProgress) } }
 
     private fun resplitInternal(bookId: Long, options: SplitOptions, onProgress: (Float) -> Unit): Int {
         val book = db.getBook(bookId) ?: return 0
@@ -1789,12 +1828,16 @@ class BookRepository(context: Context) {
 
     suspend fun updateProgress(bookId: Long, chapterIndex: Int, offset: Int, progress: Float,
                                token: Long = newProgressToken(bookId),
-                               chapterReads: Map<Long, com.inkreader.data.model.ChapterRead> = emptyMap()) = withContext(Dispatchers.IO) {
+                               chapterReads: Map<Long, com.inkreader.data.model.ChapterRead> = emptyMap(),
+                               expected: Chapter? = null) = withContext(Dispatchers.IO) {
         writes.write(bookId) {
             db.inTransaction {
                 // History is monotonic even if a newer navigation token supersedes this position.
                 db.recordChapterReads(bookId, chapterReads)
-                if (progressClock.isLatest(bookId, token)) db.updateProgress(bookId, chapterIndex, offset, progress)
+                if (progressClock.isLatest(bookId, token) && (expected == null ||
+                    matchesChapter(bookId, chapterIndex, expected))) {
+                    db.updateProgress(bookId, chapterIndex, offset, progress)
+                }
             }
         }
     }
@@ -1802,7 +1845,7 @@ class BookRepository(context: Context) {
     suspend fun updateBookMeta(bookId: Long, title: String, author: String) =
         bookWrite(bookId) { db.updateBookMeta(bookId, title, author) }
 
-    suspend fun deleteBook(bookId: Long) = bookWrite(bookId) {
+    suspend fun deleteBook(bookId: Long) = bookWrite(bookId, changesText = true) {
         val cover = db.getBook(bookId)?.coverPath.orEmpty()
         files.deleteChapters(db.deleteBook(bookId))
         files.deleteCover(cover)
@@ -1812,7 +1855,7 @@ class BookRepository(context: Context) {
         com.inkreader.ui.component.CoverCache.invalidate()
     }
 
-    suspend fun deleteChapter(bookId: Long, chapterId: Long) = bookWrite(bookId) {
+    suspend fun deleteChapter(bookId: Long, chapterId: Long) = bookWrite(bookId, changesText = true) {
         val (curId, curIdx) = currentChapterId(bookId)
         // Never delete a chapter from another book when a stale/mismatched ID reaches this call.
         val ch = db.chapterOf(bookId, chapterId) ?: return@bookWrite
@@ -1846,7 +1889,7 @@ class BookRepository(context: Context) {
     }
 
     /** Move all runs of the named volume as a unit. Null moves it to the end. */
-    suspend fun moveVolumeBefore(bookId: Long, volume: String, target: String?) = bookWrite(bookId) {
+    suspend fun moveVolumeBefore(bookId: Long, volume: String, target: String?) = bookWrite(bookId, changesText = true) {
         if (volume == target) return@bookWrite
         val all = db.chaptersOf(bookId)
         val moved = all.filter { it.volume == volume }
@@ -1862,7 +1905,7 @@ class BookRepository(context: Context) {
         chapterBook(chapterId)?.let { id -> bookWrite(id) { db.updateChapterTitle(chapterId, title) } }
     }
 
-    suspend fun moveChapter(bookId: Long, chapterId: Long, delta: Int) = bookWrite(bookId) {
+    suspend fun moveChapter(bookId: Long, chapterId: Long, delta: Int) = bookWrite(bookId, changesText = true) {
         val order = db.chaptersOf(bookId).map { it.id }.toMutableList()
         val from = order.indexOf(chapterId)
         if (from < 0) return@bookWrite
@@ -1874,7 +1917,7 @@ class BookRepository(context: Context) {
 
     suspend fun reorderChapters(
         bookId: Long, orderedIds: List<Long>, volumeChange: Pair<Long, String>? = null
-    ) = bookWrite(bookId) { reorderChaptersLocked(bookId, orderedIds, volumeChange) }
+    ) = bookWrite(bookId, changesText = true) { reorderChaptersLocked(bookId, orderedIds, volumeChange) }
 
     private fun reorderChaptersLocked(bookId: Long, orderedIds: List<Long>, volumeChange: Pair<Long, String>?) {
         val (curId, curIdx) = currentChapterId(bookId)
@@ -1895,7 +1938,7 @@ class BookRepository(context: Context) {
     }
 
     /** 保存章节正文（编辑器） */
-    suspend fun saveChapterText(chapter: Chapter, text: String, expectedText: String? = null) = bookWrite(chapter.bookId) {
+    suspend fun saveChapterText(chapter: Chapter, text: String, expectedText: String? = null) = bookWrite(chapter.bookId, changesText = true) {
         val current = db.chapterOf(chapter.bookId, chapter.id)
             ?: throw IOException("章节已被删除，无法保存")
         val before = files.read(current.fileName)

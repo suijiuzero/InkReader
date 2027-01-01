@@ -1086,7 +1086,7 @@ class ReaderSession(
         return acc
     }
 
-    private data class ProgressPosition(val chapter: Int, val offset: Int, val progress: Float)
+    private data class ProgressPosition(val chapter: Int, val offset: Int, val progress: Float, val source: Chapter)
     private data class ProgressRequest(val position: ProgressPosition, val token: Long, val reads: Map<Long, ChapterRead>)
     private val progressWriter = CoalescingWriter<ProgressRequest>(container.scope,
         onError = { error ->
@@ -1097,7 +1097,7 @@ class ReaderSession(
         }
     ) { request ->
         val (idx, off, progress) = request.position
-        repo.updateProgress(bookId, idx, off, progress, request.token, request.reads)
+        repo.updateProgress(bookId, idx, off, progress, request.token, request.reads, request.position.source)
         request.reads.forEach { (id, value) ->
             val pending = pendingChapterReads[id]
             if (pending != null && pending.fileName == value.fileName && pending.progress <= value.progress) pendingChapterReads.remove(id)
@@ -1120,7 +1120,7 @@ class ReaderSession(
             val atBookEnd = isBookLastChapter(chapterIndex) && currentOffset() >= chapterText.length - 1
             recordChapterRead(if (atBookEnd) 1f else currentOffset().toFloat() / chapterText.length.coerceAtLeast(1))
         }
-        val position = ProgressPosition(chapterIndex, currentOffset(), bookProgress())
+        val position = ProgressPosition(chapterIndex, currentOffset(), bookProgress(), chapters.getOrNull(chapterIndex) ?: return)
         val token = repo.newProgressToken(bookId)
         // Every replacement request includes all unacknowledged chapter reads, so coalescing
         // fast cross-chapter navigation cannot discard the chapter we just finished.
@@ -1136,8 +1136,14 @@ class ReaderSession(
 
     // ==================== 偏好 ====================
 
+    fun syncVoicePrefs() {
+        val saved = container.prefs.load()
+        prefs = prefs.copy(ttsRate = saved.ttsRate, ttsPitch = saved.ttsPitch, ttsTimerMinutes = saved.ttsTimerMinutes)
+    }
+
     fun updatePrefs(transform: (ReaderPrefs) -> ReaderPrefs, persist: Boolean = true) {
-        val next = transform(prefs)
+        val previous = prefs
+        val next = transform(previous)
         val modeChanged = next.pageMode != prefs.pageMode
         val themeChanged = next.theme != prefs.theme
         val layoutChanged = next.customFont != prefs.customFont || next.fontSize != prefs.fontSize || next.lineHeight != prefs.lineHeight ||
@@ -1147,7 +1153,7 @@ class ReaderSession(
         val anchor = relayoutAnchor ?: currentOffset()
         prefs = next
         // 偏好全局一套：改完当场落盘，其他书与书架外观一起跟着变
-        if (persist) container.prefs.save(next)
+        if (persist) container.prefs.save(next, previous)
         if (themeChanged) container.library.syncUiTheme()
         if (!layoutChanged) return
         relayoutAnchor = anchor

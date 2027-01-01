@@ -34,7 +34,7 @@ internal fun validVoiceId(id: String): Boolean = id.matches(Regex("[A-Za-z0-9][A
 
 data class ThreeVoiceChoice(
     val engines: Set<ThreeEngine> = emptySet(),
-    private val preferredNarrator: ThreeEngine? = null,
+    internal val preferredNarrator: ThreeEngine? = null,
     val voiceSelections: Map<ThreeEngine, Map<ThreeRole, String>> = emptyMap()
 ) {
     val narrator: ThreeEngine? get() = preferredNarrator?.takeIf { it in engines }
@@ -92,8 +92,8 @@ data class ThreeVoiceChoice(
     fun toggle(engine: ThreeEngine, checked: Boolean): ThreeVoiceChoice {
         val updated = if (checked) engines + engine else engines - engine
         if (updated == engines) return this
-        // First enabling both engines uses the recommended Cosy narrator.
-        return ThreeVoiceChoice(updated, voiceSelections = voiceSelections)
+        // An inactive preference stays dormant until that engine returns.
+        return copy(engines = updated)
     }
 
     fun chooseNarrator(engine: ThreeEngine): ThreeVoiceChoice =
@@ -102,7 +102,7 @@ data class ThreeVoiceChoice(
     companion object {
         fun restore(enabled: Boolean, storedEngines: Set<String>?, oldNarrator: String?, oldCast: String?,
                     storedVoices: Map<ThreeEngine, Map<ThreeRole, String>> = emptyMap()): ThreeVoiceChoice {
-            if (!enabled) return ThreeVoiceChoice(voiceSelections = storedVoices)
+            if (!enabled) return ThreeVoiceChoice(preferredNarrator = ThreeEngine.fromWire(oldNarrator), voiceSelections = storedVoices)
             val engines = if (storedEngines != null) storedEngines.mapNotNull(ThreeEngine::fromWire).toSet()
                 else {
                     val old = setOfNotNull(ThreeEngine.fromWire(oldNarrator), ThreeEngine.fromWire(oldCast))

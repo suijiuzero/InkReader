@@ -69,7 +69,7 @@ internal fun voiceLocateProof(key: String, nonce: String, id: String, host: Stri
     val mac = Mac.getInstance("HmacSHA256")
     mac.init(SecretKeySpec(key.toByteArray(Charsets.US_ASCII), "HmacSHA256"))
     return mac.doFinal("$VOICE_MARKER:locate-v2:$nonce:$id:$host:$port".toByteArray(Charsets.US_ASCII))
-        .joinToString("") { "%02x".format(it.toInt() and 255) }
+        .joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
 }
 internal fun validLocateProof(body: JSONObject, expectedId: String?, key: String, nonce: String, host: String, port: Int): String? {
     val id = body.optString("id")
@@ -90,7 +90,6 @@ internal data class VoiceLanState(val subnets: List<VoiceSubnet>, val vpn: Boole
 }
 internal sealed interface LocateResult {
     data class Verified(val endpoint: VoiceEndpoint): LocateResult
-    data object Legacy: LocateResult
     data object Rejected: LocateResult
 }
 
@@ -159,7 +158,6 @@ internal class VoiceLanDiscovery(context: Context) {
             c.readTimeout = if (quick) 350 else 1200
             // Deliberately NO Authorization header on discovery: only verify HMAC possession.
             val status = c.responseCode
-            if (status == 403 || status == 404) return LocateResult.Legacy
             if (status != 200) return LocateResult.Rejected
             val raw = c.inputStream.use { input ->
                 val b = ByteArray(2048); var n = 0
@@ -195,11 +193,13 @@ internal class VoiceLanDiscovery(context: Context) {
                         fun send(dst: String) {
                             runCatching { socket.send(DatagramPacket(payload, payload.size, InetAddress.getByName(dst), DISCOVERY_PORT)) }
                         }
+                        var remainingPackets = 96
                         fun listen(until: Long) {
-                            while (!Thread.currentThread().isInterrupted && SystemClock.elapsedRealtime() < until) {
+                            while (remainingPackets > 0 && found.size < 6 && !Thread.currentThread().isInterrupted && SystemClock.elapsedRealtime() < until) {
                                 try {
                                     val packet = DatagramPacket(ByteArray(2048), 2048)
                                     socket.receive(packet)
+                                    remainingPackets--
                                     val host = packet.address.hostAddress ?: continue
                                     val body = JSONObject(String(packet.data, 0, packet.length, Charsets.UTF_8))
                                     val id = body.optString("id")
@@ -207,7 +207,8 @@ internal class VoiceLanDiscovery(context: Context) {
                                     if (state.currentHost(host) && body.optString("service") == VOICE_MARKER &&
                                         body.optString("nonce") == nonce && port in 1..65535 && id.matches(Regex("[a-f0-9]{32}")) &&
                                         (expectedId == null || id == expectedId)) {
-                                        found[host to port] = VoiceEndpoint(host, port, id, body.optInt("discoveryVersion") >= 2)
+                                        if (body.optInt("discoveryVersion") < 2 || found.keys.any { it.first == host }) continue
+                                        found[host to port] = VoiceEndpoint(host, port, id, modern = true)
                                         if (expectedId != null) return
                                     }
                                 } catch (_: SocketTimeoutException) { }
@@ -235,7 +236,7 @@ internal class VoiceLanDiscovery(context: Context) {
                 found.values.toList()
             } }
             return futures.flatMap { runCatching { it.get(maxOf(1L, end - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS) }.getOrDefault(emptyList()) }
-                .distinctBy { it.host to it.port }
+                .distinctBy { it.host to it.port }.take(6)
         } finally { workers.shutdownNow() }
     }
 

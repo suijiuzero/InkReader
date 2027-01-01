@@ -17,6 +17,8 @@ def _load(name,folder):
         st=path.lstat()
         if path.is_symlink() or not stat.S_ISREG(st.st_mode) or getattr(st,'st_file_attributes',0)&0x400:
             return None
+        # A private provider must not shadow an unrelated same-name local module.
+        name="_inkreader_provider_"+name
         spec=importlib.util.spec_from_file_location(name,path)
         if spec is None or spec.loader is None:return None
         m=importlib.util.module_from_spec(spec);sys.modules[name]=m
@@ -28,7 +30,21 @@ def _load(name,folder):
 
 _FOLDER=private_provider_dir()
 _PROVIDER=_load('local_cosy_refs',_FOLDER)
-_ADJUSTMENT=_load('local_voice_loudness',_FOLDER) if _PROVIDER is not None else None
+def _load_adjustment():
+    if _PROVIDER is None:
+        return None
+    # Existing provider extensions import their sibling by its legacy name.
+    prior = sys.modules.get("local_cosy_refs")
+    try:
+        sys.modules["local_cosy_refs"] = _PROVIDER
+        return _load("local_voice_loudness", _FOLDER)
+    finally:
+        if prior is None:
+            sys.modules.pop("local_cosy_refs", None)
+        else:
+            sys.modules["local_cosy_refs"] = prior
+
+_ADJUSTMENT = _load_adjustment()
 ROOT=Path(getattr(_PROVIDER,'ROOT',RUNTIME/'local-reference-voices'))
 
 def candidate_gender(voice_id):

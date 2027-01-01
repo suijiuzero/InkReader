@@ -1,6 +1,6 @@
 # Ink Reader — User Guide
 
-For version 1.20.3. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
+For version 1.20.4. Reading works offline without an account or ads. A paired Windows computer on your trusted LAN can optionally provide speech.
 
 PDF scans, textless vector pages and pages with images that cannot be decoded separately use the full page image. Tap to enlarge. Ordinary text pages still reflow. Full-page images do not create OCR or searchable text. Reimport the original PDF if an older book contains only image placeholder text.
 
@@ -116,7 +116,7 @@ Long-press to extend a text selection, highlight, bookmark or annotate. Pull dow
 
 ## Read-aloud and computer voices
 
-Open Read aloud in the reader to start from the current page or chapter beginning and adjust rate, pitch and sleep timer. The reset icons beside the rate and pitch values restore each independently to 1.0. Phone TTS depends on installed engines and language data.
+Tap Read aloud to start on the current page. Long-press it to choose whether to start from the current page or chapter beginning and adjust rate, pitch and sleep timer. The reset icons beside the rate and pitch values restore each independently to 1.0. Phone TTS depends on installed engines and language data.
 
 - Start the Windows voice bridge and keep both devices on a reachable trusted LAN: shared Wi-Fi or a phone-hosted hotspot joined by the PC. Enter the 16-character pairing code under 电脑语音 (computer voice) on first pairing.
 - Network, hotspot, IP and VPN changes trigger automatic reconnection to the same paired PC. If discovery fails, open 电脑连接 (computer connection), enter the PC's WLAN IPv4 from ipconfig, and select 更新电脑地址 (update address); no unpairing is needed. 测试连接 tests connectivity; 试听语音 plays a preview through the phone's media output.
@@ -218,4 +218,4 @@ Separate imports clean titles and authors. Review likely title matches, compare 
 
 Choose Custom order in the sorting menu to drag and pin books and groups in a three-column grid. Tap a group to arrange its books, then save all changes together. Double-tap images to zoom, fit long images to width or browse all illustrations. Original opens the stored image in a system viewer.
 
-Use Fonts and presets under reading settings to preview and apply TTF or OTF files. Save layouts by name. Reusing a name updates it. Fonts and presets remain local and are excluded from library backups.
+Use Fonts and presets under reading settings to preview and apply TTF or OTF files. Save layouts by name. Reusing a name updates it. Library backups include imported fonts, presets and the listening background. Only back up fonts you may copy. Restore with version 1.20.4 or later. Restored presets replace those with matching names.

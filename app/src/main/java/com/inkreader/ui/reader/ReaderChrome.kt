@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
@@ -145,6 +146,7 @@ fun ReaderBottomBar(
     onTheme: () -> Unit,
     onSettings: () -> Unit,
     onTts: () -> Unit,
+    onVoiceSettings: () -> Unit,
     onSearch: () -> Unit,
     themeExpanded: Boolean = false,
     themePanel: (@Composable () -> Unit)? = null
@@ -191,7 +193,7 @@ fun ReaderBottomBar(
         ) {
             BarItem(R.drawable.ic_toc, stringResource(R.string.reader_toc), Modifier.weight(1f), onToc)
             BarItem(if (themeExpanded) R.drawable.ic_down else R.drawable.ic_theme, stringResource(if (themeExpanded) R.string.background_collapse else R.string.reader_theme), Modifier.weight(1f), onTheme)
-            BarItem(R.drawable.ic_headphones, stringResource(R.string.reader_read_aloud), Modifier.weight(1f), onTts)
+            BarItem(R.drawable.ic_headphones, stringResource(R.string.reader_read_aloud), Modifier.weight(1f), onTts, onVoiceSettings)
             BarItem(R.drawable.ic_search, stringResource(R.string.action_search), Modifier.weight(1f), onSearch)
             BarItem(R.drawable.ic_settings, stringResource(R.string.action_settings), Modifier.weight(1f), onSettings)
         }
@@ -322,12 +324,15 @@ private fun ChapterStepButton(label: String, enabled: Boolean, onClick: () -> Un
 }
 
 @Composable
-private fun BarItem(icon: Int, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun BarItem(icon: Int, label: String, modifier: Modifier = Modifier, onClick: () -> Unit,
+                    onLongClick: (() -> Unit)? = null) {
     val p = LocalInkPalette.current
     Column(
         modifier
             .clip(RoundedCornerShape(12.dp))
-            .clickable { onClick() }
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick,
+                onLongClickLabel = if (onLongClick != null) stringResource(R.string.sheets_tts_title) else null)
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

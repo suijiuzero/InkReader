@@ -29,6 +29,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
+import com.inkreader.data.repo.BookRepository.PlaybackEdit
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -125,8 +126,41 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
 
     // ==================== 生命周期 ====================
 
+    private var editing = false
+    private val beforeEdit: (Long) -> PlaybackEdit? = { id ->
+        if (!started || editing || id != bookId) null else {
+            val source = chapters.getOrNull(chapterPos)?.takeIf { contentReady }
+            val position = playbackOffset()
+            val fraction = if (source != null) bookProgress.fraction(chapterPos, position) else 0f
+            editing = true
+            val generation = ++requestGeneration
+            bookJob?.cancel()
+            chapterJob?.cancel()
+            computerProbeJob?.cancel()
+            stopTicker()
+            invalidateQueue()
+            resetPreparation()
+            contentReady = false
+            chapters = emptyList()
+            sentences = emptyList()
+            baseSentences = emptyList()
+            pageBoundariesByChapter.clear()
+            pendingPageBoundaryUpdate = false
+            TtsBus.update { it.copy(playing = false, buffering = false, speechOffset = -1) }
+            updatePlaybackState(false)
+            val reload: () -> Unit = {
+                if (started && editing && generation == requestGeneration && bookId == id) {
+                    editing = false
+                    beginBook(0, 0, restored = true)
+                }
+            }
+            PlaybackEdit(source, position, fraction, reload)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        repo.pausePlaybackForEdit = beforeEdit
         tts = TextToSpeech(this, this)
         val session = MediaSessionCompat(this, "InkReaderTTS").apply {
             setCallback(object : MediaSessionCompat.Callback() {
@@ -163,6 +197,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                editing = false
                 bookJob?.cancel()
                 chapterJob?.cancel()
                 requestGeneration++
@@ -256,8 +291,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 val p = intent.getFloatExtra(EXTRA_PITCH, 1f)
                 tts?.setSpeechRate(r.coerceIn(0.5f, 2.5f))
                 tts?.setPitch(p.coerceIn(0.5f, 2f))
-                val saved = prefs.load()
-                prefs.save(saved.copy(ttsRate = r, ttsPitch = p))
+                prefs.saveVoice(r, p)
                 TtsBus.update { it.copy(rate = r, pitch = p) }
                 if (started) {
                     resetPreparation()
@@ -272,6 +306,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             ACTION_SET_SLEEP -> {
                 val modeName = intent.getStringExtra(EXTRA_SLEEP)
                 sleepMode = runCatching { SleepMode.valueOf(modeName ?: "OFF") }.getOrDefault(SleepMode.OFF)
+                prefs.saveTimer(sleepMode.minutes)
                 applySleepTimer(reset = true)
             }
         }
@@ -279,6 +314,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        if (repo.pausePlaybackForEdit === beforeEdit) repo.pausePlaybackForEdit = null
         releaseResources()
         scope.cancel()
         TtsBus.reset()
@@ -289,24 +325,26 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
 
     // ==================== 播放控制 ====================
 
-    private fun beginBook(chapterIndex: Int, offset: Int) {
+    private fun beginBook(chapterIndex: Int, offset: Int, restored: Boolean = false) {
         val requestedBook = bookId
         val generation = requestGeneration
         bookJob = scope.launch {
-            val bk = repo.book(requestedBook)
-            val chs = repo.chapters(requestedBook)
+            val (bk, chs) = repo.playbackSnapshot(requestedBook)
             if (!isActive || generation != requestGeneration || !started) return@launch
             if (bk == null || chs.isEmpty()) {
                 stopEverything(); return@launch
             }
+            val (titles, progress) = withContext(Dispatchers.Default) {
+                chs.map { it.title } to SpeechBookProgress(chs.size) { chs[it].charCount }
+            }
             val settings = prefs.load()
-            TtsBus.update { it.copy(book = bk, titles = chs.map { chapter -> chapter.title },
+            TtsBus.update { it.copy(book = bk, titles = titles,
                 rate = settings.ttsRate, pitch = settings.ttsPitch) }
             bookTitle = bk.title
             chapters = chs
-            bookProgress = SpeechBookProgress(chs.size) { chs[it].charCount }
-            chapterPos = chapterIndex.coerceIn(0, chs.lastIndex)
-            loadChapter(chapterPos, offset)
+            bookProgress = progress
+            chapterPos = (if (restored) bk.lastChapterIndex else chapterIndex).coerceIn(0, chs.lastIndex)
+            loadChapter(chapterPos, if (restored) bk.lastCharOffset else offset)
         }
     }
 
@@ -326,6 +364,18 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             val body = repo.chapterText(ch)
             val connected = if (!computerModel.usesComputer) null else if (continuation) computer ?: pendingComputer
                 else withContext(Dispatchers.IO) { computerClient.connect() }
+            val prepared = withContext(Dispatchers.Default) {
+                PreparedChapter(body, SentenceSplitter.split(body), SpeechLanguage.chapter(body)) to
+                    (body.indexOfLast { !it.isWhitespace() } + 1).coerceAtLeast(1)
+            }
+            // Layout callbacks may replace the page window during a large chapter split.
+            var cuts: IntArray?
+            var units: List<IntRange>
+            do {
+                cuts = pageBoundariesByChapter[index]
+                val snapshot = cuts ?: intArrayOf()
+                units = withContext(Dispatchers.Default) { PageSpeechBoundaries.split(body, prepared.first.ranges, snapshot) }
+            } while (cuts !== pageBoundariesByChapter[index])
             if (!isActive || generation != requestGeneration || !started) return@launch
             if (!continuation) nextComputerProbeAt = SystemClock.elapsedRealtime() + 12_000
             computer = connected
@@ -337,10 +387,10 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 actualVoiceLabel = "", actualVoiceDetail = "", speechOffset = -1) }
             chapterPos = index
             text = body
-            readTextLength = body.indexOfLast { !it.isWhitespace() }.plus(1).coerceAtLeast(1)
-            chapterLanguage = SpeechLanguage.chapter(body)
-            baseSentences = SentenceSplitter.split(body)
-            sentences = PageSpeechBoundaries.split(body, baseSentences, pageBoundariesByChapter[index] ?: intArrayOf())
+            readTextLength = prepared.second
+            chapterLanguage = prepared.first.language
+            baseSentences = prepared.first.ranges
+            sentences = units
             sentencePos = SpeechCursor.seek(sentences, offset)
             pageBoundariesByChapter.keys.retainAll { it in (index - 1)..(index + 1) }
             contentReady = true
@@ -446,9 +496,23 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                     request()
                 }
                 if (!isActive || generation != playbackGeneration || !started || !wantPlaying) return@launch
-                val file = File.createTempFile("computer-voice-", ".wav", cacheDir)
+                var staged: File? = null
+                val file = try {
+                    withContext(Dispatchers.IO) {
+                        File.createTempFile("computer-voice-", ".wav", cacheDir).also {
+                            staged = it
+                            it.writeBytes(result.bytes)
+                        }
+                    }
+                } catch (failure: Throwable) {
+                    staged?.delete()
+                    throw failure
+                }
+                if (!isActive || generation != playbackGeneration || !started || !wantPlaying) {
+                    file.delete()
+                    return@launch
+                }
                 playerFile = file
-                file.writeBytes(result.bytes)
                 val audio = MediaPlayer()
                 player = audio
                 playerPrepared = false
@@ -601,7 +665,8 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                         PreparedChapter(body, SentenceSplitter.split(body), SpeechLanguage.chapter(body))
                     }.also { preparationBody = target.chapter to it }
                 if (!isActive || generation != playbackGeneration || !wantPlaying) return@launch
-                val units = source.ranges.asSequence().dropWhile { it.first < target.offset }.take(8).toList()
+                val first = source.ranges.binarySearchBy(target.offset) { it.first }.let { if (it < 0) -it - 1 else it }
+                val units = source.ranges.subList(first, minOf(first + 8, source.ranges.size))
                 if (units.isEmpty()) {
                     plan.advance(ThreeCursor(target.chapter + 1))
                     nextPreparationAt = SystemClock.elapsedRealtime() + 500L
@@ -735,6 +800,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     private fun resumeSpeaking() {
         if (!TtsBus.state.value.active) return
         wantPlaying = true
+        if (!contentReady) return
         if (applyPendingVoiceAtBoundary()) return
         player?.let { audio ->
             if (playerPrepared) {
@@ -755,7 +821,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun jumpSentence(delta: Int) {
-        if (!TtsBus.state.value.active) return
+        if (!TtsBus.state.value.active || !contentReady) return
         actualSpeechOffset = -1
         invalidateQueue()
         resetPreparation()
@@ -773,7 +839,9 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             sentencePos = target
         }
         queuedThrough = sentencePos - 1
-        speakCurrent()
+        publishState()
+        saveProgress()
+        if (wantPlaying) speakCurrent()
     }
 
     /** A selection change takes effect after the current spoken unit, never by restarting it mid-line. */
@@ -926,12 +994,14 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         updatePlaybackState(wantPlaying)
     }
 
-    private fun progressOf(): Float {
-        if (text.isEmpty()) { return 0f }
+    private fun playbackOffset(): Int {
         val range = sentences.getOrNull(sentencePos)
-        val offset = if (range != null && actualSpeechOffset in range) actualSpeechOffset else SpeechCursor.offset(sentences, sentencePos, text.length)
-        return (offset.toFloat() / text.length).coerceIn(0f, 1f)
+        return if (range != null && actualSpeechOffset in range) actualSpeechOffset
+            else SpeechCursor.offset(sentences, sentencePos, text.length)
     }
+
+    private fun progressOf(): Float =
+        (playbackOffset().toFloat() / text.length.coerceAtLeast(1)).coerceIn(0f, 1f)
 
     // ==================== 定时关闭 ====================
 
@@ -1032,9 +1102,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     private fun saveProgress(readEnd: Int? = null) {
         if (!contentReady || bookId <= 0L || chapters.isEmpty()) return
         val idx = chapterPos
-        val range = sentences.getOrNull(sentencePos)
-        val off = (readEnd ?: if (range != null && actualSpeechOffset in range) actualSpeechOffset
-            else SpeechCursor.offset(sentences, sentencePos, text.length)).coerceIn(0, text.length)
+        val off = (readEnd ?: playbackOffset()).coerceIn(0, text.length)
         val ch = chapters[idx]
         // 整本书进度：已完成章节字数 + 当前章内偏移
         val progress = bookProgress.fraction(idx, off)
@@ -1043,7 +1111,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         val chapterRead = ((readEnd ?: off).toFloat() / readTextLength.coerceAtLeast(1)).coerceIn(0f, 1f)
         (application as InkApp).container.scope.launch {
             repo.updateProgress(savedBookId, idx, off, progress, token,
-                mapOf(ch.id to com.inkreader.data.model.ChapterRead(ch.fileName, chapterRead)))
+                mapOf(ch.id to com.inkreader.data.model.ChapterRead(ch.fileName, chapterRead)), expected = ch)
         }
         TtsBus.update { it.copy(chapterIndex = idx) }
     }

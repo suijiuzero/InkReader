@@ -57,6 +57,59 @@ class StudioWire(unittest.TestCase):
             if j["status"] in state:return j
             time.sleep(.025)
         self.fail("studio job did not reach "+str(state)+": "+j["status"])
+    def test_reload_after_incomplete_history_and_retry_cleanup(self):
+        from unittest.mock import patch
+        studio=self.s.studio
+        job=studio.create(dict(text="本机短文。",engine="system",voice="auto"))["job"]["id"]
+        studio.thread.join(5)
+        record=self.root/job/"job.json"
+        data=record.read_bytes()
+        record.unlink()
+        restored=TextStudio(self.root,self.worker,self.palette,lambda:False,studio.system_synth,ffmpeg=False)
+        self.assertIn(job,restored.listing()["unavailable"])
+        record.write_bytes(data)
+        self.assertEqual(restored.detail(job)["job"]["text"],"本机短文。")
+        with patch.object(Path,"rename",side_effect=PermissionError("busy")):
+            with self.assertRaises(PermissionError):restored.delete(job)
+        self.assertTrue(record.exists())
+        with patch.object(Path,"unlink",side_effect=PermissionError("busy")):
+            self.assertTrue(restored.delete(job)["cleanupPending"])
+            self.assertFalse(restored.listing()["jobs"])
+        self.assertEqual(restored.listing(),{"jobs":[]})
+        self.assertFalse(list(self.root.iterdir()))
+        restored.close()
+
+    def test_long_mp3_preflight_reserves_duration_before_encoding(self):
+        from unittest.mock import patch
+        from text_studio import StudioError
+        studio=self.s.studio
+        job=studio.create(dict(text="本机短文。",engine="system",voice="auto"))["job"]["id"]
+        studio.thread.join(5)
+        with patch.object(studio,"_ffmpeg","unused"), patch.object(studio,"_verify_result"), \
+             patch("wave.open") as source, patch("text_studio.shutil.disk_usage") as space, \
+             patch("text_studio.subprocess.Popen") as encoder:
+            wav=source.return_value.__enter__.return_value
+            wav.getframerate.return_value=24000
+            wav.getnframes.return_value=24000*3600
+            space.return_value.free=(64+8)*1024*1024
+            with self.assertRaises(StudioError) as error:
+                studio._mp3(studio.jobs[job])
+            self.assertEqual(error.exception.code,"storage_full")
+            encoder.assert_not_called()
+        self.assertTrue((self.root/job/"result.wav").exists())
+
+    def test_long_history_survives_restart(self):
+        text=(("文"*36+"。")*550)[:20000]
+        studio=self.s.studio
+        job=studio.create(dict(text=text,engine="system",voice="auto"))["job"]["id"]
+        studio.thread.join(timeout=60)
+        self.assertEqual(studio.status(job)["job"]["status"], "completed")
+        self.assertGreater((self.root/job/"job.json").stat().st_size, 240000)
+        restored=TextStudio(self.root,self.worker,self.palette,lambda:False,studio.system_synth,ffmpeg=False)
+        self.assertEqual(restored.detail(job)["job"]["text"],text)
+        self.assertTrue(restored.listing()["jobs"][0]["audioAvailable"])
+        restored.close()
+
     def test_auth_and_actual_pcm_history(self):
         self.assertEqual(self.req("/local/studio/list",auth=False)[0],403)
         self.assertEqual(self.req("/local/studio/list",host="192.168.1.3")[0],403)

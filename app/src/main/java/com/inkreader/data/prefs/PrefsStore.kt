@@ -57,7 +57,15 @@ class PrefsStore(context: Context) {
         ttsTimerMinutes = sp.getInt(K_TTS_TIMER, 0)
     )
 
-    fun save(prefs: ReaderPrefs) {
+    fun saveVoice(rate: Float, pitch: Float) {
+        sp.edit().putFloat(K_TTS_RATE, rate).putFloat(K_TTS_PITCH, pitch).apply()
+    }
+
+    fun saveTimer(minutes: Int) {
+        sp.edit().putInt(K_TTS_TIMER, minutes).apply()
+    }
+
+    fun save(prefs: ReaderPrefs, previous: ReaderPrefs? = null) {
         sp.edit()
             .putFloat(K_SIZE, prefs.fontSize)
             .putFloat(K_LH, prefs.lineHeight)
@@ -71,9 +79,12 @@ class PrefsStore(context: Context) {
             .putBoolean(K_INDENT, prefs.firstLineIndent)
             .putFloat(K_BRIGHT, prefs.brightness)
             .putFloat(K_LS, prefs.letterSpacing)
-            .putFloat(K_TTS_RATE, prefs.ttsRate)
-            .putFloat(K_TTS_PITCH, prefs.ttsPitch)
-            .putInt(K_TTS_TIMER, prefs.ttsTimerMinutes)
+            .apply {
+                // The player may have updated these fields while a reader screen was open.
+                if (previous?.ttsRate != prefs.ttsRate) putFloat(K_TTS_RATE, prefs.ttsRate)
+                if (previous?.ttsPitch != prefs.ttsPitch) putFloat(K_TTS_PITCH, prefs.ttsPitch)
+                if (previous?.ttsTimerMinutes != prefs.ttsTimerMinutes) putInt(K_TTS_TIMER, prefs.ttsTimerMinutes)
+            }
             .putBoolean(K_VOL_KEY, prefs.volumeKeyTurn)
             .putBoolean(K_TAG_SOUND, prefs.tagSound)
             .putBoolean(K_CHAPTER_FLASH, prefs.chapterFlash)

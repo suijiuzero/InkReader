@@ -68,13 +68,7 @@ internal fun installFont(context: Context, uri: Uri): Pair<String, String> {
                 }
             }
         }
-        java.io.DataInputStream(temp.inputStream()).use {
-            require(it.readInt() in setOf(0x00010000, 0x4f54544f, 0x74727565))
-            val tables = it.readUnsignedShort()
-            require(tables in 1..4096 && temp.length() >= 12 + tables * 16)
-        }
-        val face = if (android.os.Build.VERSION.SDK_INT >= 26) checkNotNull(Typeface.Builder(temp).build())
-            else Typeface.createFromFile(temp)
+        val face = com.inkreader.data.repo.checkedTypeface(temp)
         val id = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
         val file = File(dir, id)
         check(file.isFile || temp.renameTo(file))

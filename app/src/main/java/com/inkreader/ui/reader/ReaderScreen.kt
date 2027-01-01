@@ -284,7 +284,7 @@ fun ReaderScreen(
 
     // 音量键翻页：阅读器在前台、且工具栏是收起状态时才接管
     // 呼出顶栏/底栏说明用户正在「操作」，这时音量键应该照常调音量
-    val chromeNow = rememberUpdatedState(chrome || showToc || showSettings || showSearch || showTts || showAutoTurnSettings || selection != null || imageGallery.page != null)
+    val chromeNow = rememberUpdatedState(!isCurrentReader || chrome || showToc || showSettings || showSearch || showTts || showAutoTurnSettings || selection != null || imageGallery.page != null)
     DisposableEffect(session) {
         container.readerKeyHandler = { code ->
             if (!session.prefs.volumeKeyTurn || chromeNow.value) {
@@ -363,6 +363,27 @@ fun ReaderScreen(
     // 朗读跟随：自动翻到正在朗读的那一
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val inForeground = isCurrentReader && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+
+    fun startSpeech(offset: Int, sleep: com.inkreader.tts.SleepMode) {
+        autoTurn.stop()
+        showTts = false
+        chrome = false
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        session.resumeTtsFollow()
+        TtsService.startReading(
+            ctx, bookId, session.chapterIndex, offset, sleep,
+            speechBoundaryWindow(session.ttsPageBoundaries(session.chapterIndex).orEmpty(), offset)
+        )
+    }
+    fun voiceSettings() {
+        session.syncVoicePrefs()
+        showTheme = false
+        showTts = true
+    }
 
     fun returnToSpeech() {
         if (!tts.active || tts.bookId != bookId) return
@@ -796,9 +817,17 @@ fun ReaderScreen(
                             onTheme = { showTheme = !showTheme },
                             onSettings = { showTheme = false; showSettings = true },
                             onTts = {
-                                showTheme = false
-                                showTts = true
+                                if (tts.active && tts.bookId == bookId) voiceSettings()
+                                else {
+                                    showTheme = false
+                                    session.syncVoicePrefs()
+                                    val mode = com.inkreader.tts.SleepMode.entries.firstOrNull {
+                                        it.minutes == session.prefs.ttsTimerMinutes
+                                    } ?: com.inkreader.tts.SleepMode.OFF
+                                    startSpeech(session.currentOffset(), mode)
+                                }
                             },
+                            onVoiceSettings = ::voiceSettings,
                             onSearch = { showTheme = false; showSearch = true },
                             themeExpanded = showTheme,
                             themePanel = if (showTheme) ({
@@ -947,21 +976,7 @@ fun ReaderScreen(
                 session = session,
                 state = tts,
                 onDismiss = { showTts = false },
-                onStart = { offset, sleep ->
-                    autoTurn.stop()
-                    showTts = false
-                    chrome = false
-                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
-                        ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-                        android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                    session.resumeTtsFollow()
-                    TtsService.startReading(
-                        ctx, bookId, session.chapterIndex, offset, sleep,
-                        speechBoundaryWindow(session.ttsPageBoundaries(session.chapterIndex).orEmpty(), offset)
-                    )
-                },
+                onStart = ::startSpeech,
                 onStop = { com.inkreader.tts.TtsService.send(ctx, com.inkreader.tts.TtsService.ACTION_STOP) },
                 onRate = { r, pi -> com.inkreader.tts.TtsService.setVoice(ctx, r, pi) },
                 onSleep = { com.inkreader.tts.TtsService.setSleep(ctx, it) }

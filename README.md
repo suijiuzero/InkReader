@@ -7,13 +7,13 @@ An Android reader for local books and annotations, with optional Wi-Fi transfer 
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-brightgreen.svg)](https://developer.android.com/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0-purple.svg)](https://kotlinlang.org/)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
-[![Version](https://img.shields.io/badge/version-1.20.3-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.20.4-orange.svg)](CHANGELOG.md)
 
 [简体中文](#简体中文) ｜ [English](#english)
 
 ## 简体中文
 
-当前版本 **1.20.3（versionCode 79）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
+当前版本 **1.20.4（versionCode 80）**。不需要账号，没有广告。书籍解析、正文、批注和阅读进度保存在本机。界面与应用内说明支持简体中文、English、日本語；部分电脑语音控件仍使用中文标签。
 
 ### 主要功能
 
@@ -36,13 +36,13 @@ An Android reader for local books and annotations, with optional Wi-Fi transfer 
 
 无编号且正文无标题的散篇，可选「合并为一本书」＋「每个文件作为一章」＋「按选择顺序」。普通 ZIP 请先解压，再选择其中受支持的书籍文件。Wi-Fi 上传后仍需在手机确认导入。详细操作见 [使用说明](docs/使用说明.md)。
 
-电脑朗读支持同一可信、可互通的局域网，包括共同连接 Wi‑Fi、手机开启热点后电脑连接该热点，以及允许局域网访问的 VPN。配对一次即可随网络地址变化自动重连；如自动发现受限，可在「电脑语音 → 电脑连接 → 更新电脑地址」验证原电脑并更新 IPv4，无需取消配对。新版电脑端和安卓端配合支持无密钥探测及同一配对身份校验；不会突破访客网络、热点或 VPN 的隔离策略。语速、音调数值右侧各有独立重置图标，恢复 1.0。基础朗读模型可明确选手机系统 TTS（即使电脑已连接也不请求电脑合成，保留配对和音色），或选电脑晓晓等。播放状态显示实际起播的手机/电脑音源，电脑多人声未就绪时的单声回退与手机回退明确区分。分页朗读按真实页边界拆分，系统语音以实际范围回调自动翻页；电脑音频以已校准的拆分单元起播翻页，不估算字级时间。手动浏览可暂时取消追随，点「回到朗读」恢复。
+电脑朗读支持同一可信、可互通的局域网，包括共同连接 Wi‑Fi、手机开启热点后电脑连接该热点，以及允许局域网访问的 VPN。配对一次即可随网络地址变化自动重连；如自动发现受限，可在「电脑语音 → 电脑连接 → 更新电脑地址」验证原电脑并更新 IPv4，无需取消配对。从 1.20.4 起，首次配对和重连都要求电脑支持第二版身份验证。请等任务完成后退出旧服务，用更新后的「启动电脑晓晓.cmd」打开控制台，保留原配对。网络隔离仍会影响连接。语速、音调数值右侧各有独立重置图标，恢复 1.0。基础朗读模型可明确选手机系统 TTS（即使电脑已连接也不请求电脑合成，保留配对和音色），或选电脑晓晓等。播放状态显示实际起播的手机/电脑音源，电脑多人声未就绪时的单声回退与手机回退明确区分。分页朗读按真实页边界拆分，系统语音以实际范围回调自动翻页；电脑音频以已校准的拆分单元起播翻页，不估算字级时间。手动浏览可暂时取消追随，点「回到朗读」恢复。
 
 ### 能力与数据边界
 
 - 单个源文件最多 **200 MiB**，TXT 索引最多 **50 万行**；压缩文档另有解压和图片预算。大书识别、重分章、搜索和全书页数统计需要时间，低于大小上限也不保证任意复杂文件均可处理。
 - 识别依赖原文结构，不保证任意书源都正确；升级不会自动重写已有书籍的章序。重新分章前核对预览，重要内容先做完整备份。
-- 阅读导出不包含私人批注和进度；TXT 不保存可恢复的图片内容。完整备份保存正文、样式、批注、进度、封面、分组、背景、识别记忆及阅读设置，恢复添加副本；重复恢复可能产生重复书籍。
+- 阅读导出不包含私人批注和进度；TXT 不保存可恢复的图片内容。完整备份保存正文、样式、批注、进度、封面、分组、背景、识别记忆、阅读设置、自定义字体、排版预设和听书背景选择。请使用 1.20.4 或更新版本恢复新版备份，恢复添加副本；重复恢复可能产生重复书籍。
 - 电脑配对、目录授权、导入任务和性能缓存不在完整备份中。相同签名覆盖安装保留数据；卸载或清除数据前，把备份另存到应用之外。Android 系统备份由系统控制，电脑配对凭据排除在系统备份之外。
 - 本地阅读无需开启联网功能。Wi-Fi 传书及电脑语音的手机—电脑连接使用带口令／配对的局域网 HTTP，无 TLS，请使用可信网络。主动选择「晓晓（云端）」后，电脑会将当前及预取下一句发送至配置的 Azure Speech 服务，需要电脑联网；本地音色不走这条云端路径。
 
@@ -80,7 +80,7 @@ adb -s DEVICE_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 Chapter reading history is independent of the current book position: skipped chapters remain unread, read chapters turn grey, partial chapters also show a percentage, and completed chapters stay grey without a percentage when revisited. Older versions can migrate only the last known chapter position. Newly generated chapters after resplitting start new records; undo and full backups preserve the corresponding records.
 
-Current version: **1.20.3 (versionCode 79)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
+Current version: **1.20.4 (versionCode 80)**, Android 7.0+. Books, annotations and progress stay on-device, without accounts or ads. The interface and bundled help support Chinese, English and Japanese; some computer-voice controls retain Chinese labels.
 
 Paired computer speech reconnects across reachable trusted LANs, including Wi-Fi, a phone-hosted hotspot and VPNs that allow local access. If automatic discovery is blocked, update the PC's IPv4 in computer-voice connection settings without unpairing. Isolation imposed by a hotspot, guest network or VPN is respected. Rate and pitch each have an independent reset to 1.0. Phone system TTS is an explicit base model even when a PC is paired; pairing and voice choices remain saved. The player reports the audio source that actually starts, separating PC single-voice fallback from phone TTS. Paginated listening splits at real page boundaries, follows system-TTS range callbacks and actual PC segment starts, and offers a return-to-reading action after manual browsing.
 

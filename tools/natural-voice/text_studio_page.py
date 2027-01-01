@@ -367,7 +367,9 @@ async function refreshHistory(force=false){
   if(!Array.isArray(result.jobs))throw Error("电脑返回的任务列表无效");
   jobs=result.jobs.filter(j=>j&&validId(j.id)).sort((a,b)=>new Date(b.createdAt).getTime()-new Date(a.createdAt).getTime());
   if(selectedId&&!jobs.some(j=>j.id===selectedId)){selectedId=null;releaseAudio()}
-  renderHistory();renderCurrent();say("studioHistoryNotice","");
+  renderHistory();renderCurrent();
+  const skipped=result.unavailable||[];
+  say("studioHistoryNotice",skipped.length?"以下本机任务暂时无法读取或清理，请检查磁盘并刷新："+skipped.join("、"):"");
  }catch(e){say("studioHistoryNotice",e.message||"历史任务暂时无法读取","error")}
  finally{listBusy=false}
 }

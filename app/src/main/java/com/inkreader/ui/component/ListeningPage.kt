@@ -343,7 +343,7 @@ fun ListeningPage(state: TtsState, collapse: () -> Unit, read: () -> Unit) {
                         Spacer(Modifier.height(10.dp))
                         PrefGroup { PreferenceRow("系统语音设置", "打开设备的文字转语音设置", R.drawable.ic_settings, {
                             runCatching { ctx.startActivity(android.content.Intent("com.android.settings.TTS_SETTINGS")) }
-                                .onFailure { android.widget.Toast.makeText(ctx, "请从系统设置打开文字转语音", 0).show() }
+                                .onFailure { android.widget.Toast.makeText(ctx, "请从系统设置打开文字转语音", android.widget.Toast.LENGTH_SHORT).show() }
                         }) }
                     }
                     "语速与音调" -> Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) {

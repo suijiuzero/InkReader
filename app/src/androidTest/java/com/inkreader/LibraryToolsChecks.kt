@@ -10,6 +10,40 @@ import org.json.JSONObject
 import java.io.File
 
 object LibraryToolsChecks {
+    // Generate sources outside the timed region. Verify every file after commit.
+    suspend fun mergeStats(context: Context): JSONObject {
+        val repo = BookRepository(context)
+        val results = org.json.JSONArray()
+        try {
+            for (count in listOf(100, 1000)) {
+                val sources = (1..count).map { n ->
+                    File(context.cacheDir, "第${n}章.txt").apply {
+                        writeText("第${n}章 清晨\n\n" + "河面上的雾气渐渐散去。".repeat(80) + "编号${n}。")
+                    }
+                }
+                val uris = sources.map(Uri::fromFile)
+                val start = android.os.SystemClock.elapsedRealtime()
+                val merged = repo.importResumable(uris, ImportMode.MERGE, "合并测试", SplitOptions(),
+                    ImportOrder.AUTO) { _, _ -> }
+                val elapsed = android.os.SystemClock.elapsedRealtime() - start
+                check(merged.failed.isEmpty() && !repo.hasIncompleteImport())
+                val id = merged.bookIds.single()
+                val book = checkNotNull(repo.book(id))
+                val chapters = repo.chapters(id)
+                check(chapters.size == count && book.totalChapters == count)
+                check(book.totalChars == chapters.sumOf { it.charCount })
+                chapters.forEachIndexed { index, chapter ->
+                    val text = repo.chapterText(chapter)
+                    check(chapter.indexInBook == index && chapter.sourceName == sources[index].name &&
+                        text.length == chapter.charCount && "编号${index + 1}。" in text) { "Chapter mismatch at $index" }
+                }
+                results.put(JSONObject().put("files", count).put("elapsedMs", elapsed).put("chars", book.totalChars))
+                repo.deleteBook(id)
+            }
+            return JSONObject().put("passed", true).put("smartMerge", results)
+        } finally { repo.db.close() }
+    }
+
     suspend fun run(context: Context): JSONObject {
         val repo = BookRepository(context)
         try {
@@ -41,8 +75,40 @@ object LibraryToolsChecks {
                 after.fontSize == 26f && after.margin == 30f)
             val store = PrefsStore(context)
             val original = store.load()
-            try { store.save(after); check(store.load() == after) } finally { store.save(original) }
-            return JSONObject().put("passed", true).put("firstDifference", 3).put("fontImported", true)
+            try {
+                // Minimal legacy v4 archive reproducing the chapter-end timer emitted by 1.20.3.
+                val legacy = java.io.ByteArrayOutputStream()
+                java.util.zip.ZipOutputStream(legacy).use { zip ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("library.json"))
+                    zip.write("""{"format":"ink-reader-library","version":4,"scope":"library","files":{},"groups":[],"books":[],"preferences":{"tts_timer":{"type":"Integer","value":-1}}}""".toByteArray())
+                }
+                val legacyArchive = com.inkreader.data.repo.LibraryArchive(context, repo.db, repo.files)
+                check(legacyArchive.restore(legacy.toByteArray().inputStream()) == 0)
+                check(store.load().ttsTimerMinutes == -1)
+                store.save(after)
+                check(store.load() == after)
+                store.saveVoice(1.5f, .8f)
+                store.saveTimer(-1)
+                store.save(after.copy(fontSize = 24f), after)
+                check(store.load() == after.copy(fontSize = 24f, ttsRate = 1.5f, ttsPitch = .8f, ttsTimerMinutes = -1))
+                val typography = context.getSharedPreferences("reader_typography", 0)
+                val listening = context.getSharedPreferences("listening", 0)
+                typography.edit().putString("fonts", JSONObject().put(key, "Roboto").toString())
+                    .putString("presets", JSONObject().put("night", after.layoutJson()).toString()).commit()
+                listening.edit().putString("paper", "PINE").commit()
+                val archive = com.inkreader.data.repo.LibraryArchive(context, repo.db, repo.files)
+                val bytes = java.io.ByteArrayOutputStream().also { archive.write(it) }.toByteArray()
+                typography.edit().clear().commit()
+                listening.edit().clear().commit()
+                store.save(original)
+                check(File(context.filesDir, "typefaces/$key").delete())
+                check(archive.restore(bytes.inputStream()) == 3)
+                check(store.load().ttsTimerMinutes == -1 && store.load().customFont == key)
+                check(File(context.filesDir, "typefaces/$key").readBytes().contentEquals(font.readBytes()))
+                check(JSONObject(typography.getString("presets", "{}")!!).getJSONObject("night").getString("custom") == key)
+                check(listening.getString("paper", "") == "PINE")
+            } finally { store.save(original) }
+            return JSONObject().put("passed", true).put("firstDifference", 3).put("fontImported", true).put("legacyChapterTimer", true).put("v5RoundTrip", true)
         } finally { repo.db.close() }
     }
 }

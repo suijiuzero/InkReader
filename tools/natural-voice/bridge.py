@@ -282,20 +282,68 @@ class SapiWorker:
             self.lock.release()
 
 
+class ConsoleGate:
+    """An ephemeral desktop credential, independent of the phone pairing."""
+    def __init__(self):
+        self.key = secrets.token_hex(32)
+        self.lock = threading.Lock()
+        self.pending = {}
+
+    def sign(self, text):
+        return hmac.new(self.key.encode("ascii"), text.encode("ascii"), "sha256").hexdigest()
+
+    def challenge(self, nonce, identity, port):
+        challenge = secrets.token_hex(24)
+        now = time.monotonic()
+        with self.lock:
+            self.pending = {k:v for k,v in self.pending.items() if v > now}
+            if len(self.pending) >= 64:
+                self.pending.pop(next(iter(self.pending)))
+            self.pending[challenge] = now + 45
+        return dict(service=MARKER, id=identity, challenge=challenge,
+                    proof=self.sign(f"owner-v1:{identity}:{port}:{nonce}:{challenge}"))
+
+    def redeem(self, ticket):
+        if not re.fullmatch(r"[a-f0-9]{48}[.][a-f0-9]{64}", ticket):
+            return False
+        challenge, signature = ticket.split(".")
+        if not hmac.compare_digest(signature, self.sign("open-v1:" + challenge)):
+            return False
+        with self.lock:
+            return self.pending.pop(challenge, 0) > time.monotonic()
+
+    def publish(self, identity, port):
+        if not re.fullmatch("[a-f0-9]{32}", identity):
+            raise ValueError("Invalid local service identity")
+        directory = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "InkReaderVoice"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = directory / f"{identity}-{port}.owner"
+        tmp = directory / (secrets.token_hex(16) + ".tmp")
+        try:
+            with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as output:
+                output.write(self.key)
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return target
+
+
 class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
-    request_queue_size = 8
+    request_queue_size = 32
 
     def __init__(self, address, config, worker, cloud=None, palette=None, studio_root=None):
         self.config = config
         self.worker = worker
         self.cloud = cloud or AzureCloudSynthesizer()
+        self.console_gate = ConsoleGate()
         self.console_token = secrets.token_urlsafe(32)
         self.config_lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(8)
         self.watch_slots=threading.BoundedSemaphore(8)
-        self.watch_lock=threading.Lock()
-        self.watches=set()
+        self.admission_lock = threading.Lock()
+        self.admission = {}
+        self.pending_by_peer = {}
         self.telemetry_lock=threading.Lock()
         self.booted=time.monotonic()
         self.telemetry=dict(active=0,neural=0,system=0,fallback=0,failed=0,lastMode=None,lastStatus=None,lastMs=None,lastSource=None,lastFailure=None,failureReasons={})
@@ -322,13 +370,30 @@ class BridgeServer(ThreadingHTTPServer):
         selected=getattr(self.worker,"synthesize_studio",self.worker.synthesize)
         return selected(text,rate,pitch,lang,voice)
 
-    def promote_watch(self,request):
-        # Only authenticated local watch streams enter these separate slots,
-        # so long-lived browser tabs never consume the eight synthesis slots.
-        if not self.watch_slots.acquire(blocking=False):return False
-        with self.watch_lock:self.watches.add(request)
-        self.slots.release()
-        return True
+    def _remove_pending(self, peer):
+        count = self.pending_by_peer[peer]
+        if count == 1:
+            del self.pending_by_peer[peer]
+        else:
+            self.pending_by_peer[peer] = count - 1
+
+    def admit(self, request, peer, watch=False):
+        pool = self.watch_slots if watch else self.slots
+        with self.admission_lock:
+            previous = self.admission.get(request)
+            if previous is pool:
+                return True
+            if request not in self.admission or not pool.acquire(blocking=False):
+                return False
+            if previous is None:
+                self._remove_pending(peer)
+            else:
+                previous.release()
+            self.admission[request] = pool
+            return True
+
+    def promote_watch(self, request):
+        return self.admit(request, request.getpeername()[0], watch=True)
 
     def record_network(self, kind):
         with self.network_lock:self.network_stats[kind]+=1
@@ -352,23 +417,35 @@ class BridgeServer(ThreadingHTTPServer):
         finally:super().server_close()
 
     def process_request(self, request, address):
-        if not self.slots.acquire(blocking=False):
-            request.close()
-            return
+        peer = address[0]
+        local = ipaddress.ip_address(peer).is_loopback
+        with self.admission_lock:
+            count = self.pending_by_peer.get(peer, 0)
+            # Keep unparsed headers out of the playback and watch pools.
+            if count >= (16 if local else 4) or len(self.admission) >= (56 if local else 40):
+                request.close()
+                return
+            self.admission[request] = None
+            self.pending_by_peer[peer] = count + 1
         try:
             super().process_request(request, address)
-        except Exception:
-            self.slots.release()
+        except BaseException:
+            self.release_request(request, peer)
             raise
+
+    def release_request(self, request, peer):
+        with self.admission_lock:
+            pool = self.admission.pop(request)
+            if pool is None:
+                self._remove_pending(peer)
+            else:
+                pool.release()
 
     def process_request_thread(self, request, address):
         try:
             super().process_request_thread(request, address)
         finally:
-            with self.watch_lock:
-                promoted=request in self.watches
-                if promoted:self.watches.remove(request)
-            (self.watch_slots if promoted else self.slots).release()
+            self.release_request(request, address[0])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -376,7 +453,44 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self):
         super().setup()
+        self.connection.settimeout(4)
+
+    def handle_one_request(self):
+        # Socket timeouts alone are reset by every successful partial read.
+        def expire():
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self.header_timer = threading.Timer(5, expire)
+        self.header_timer.daemon = True
+        self.header_timer.start()
+        try:
+            super().handle_one_request()
+        except OSError:
+            pass
+        finally:
+            self.header_timer.cancel()
+            self.close_connection = True
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if self.path.startswith("/v1/") and self.authorized():
+            if not self.server.admit(self.request, self.client_address[0]):
+                self.reply(429, {"error":"busy"})
+                return False
+        elif not self.console_authorized():
+            # Body-based credentials (leave beacon and Azure form) must
+            # also arrive within the initial unauthenticated deadline.
+            return True
+        self.header_timer.cancel()
         self.connection.settimeout(10)
+        return True
+
+    def console_authorized(self):
+        return self.is_local_console() and hmac.compare_digest(
+            self.headers.get("X-InkReader-Console", "").encode(), self.server.console_token.encode())
 
     def log_message(self, *_):
         pass  # No book contents, credentials, or request paths in logs.
@@ -395,11 +509,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def authorized(self):
         return private_peer(self.client_address[0]) and hmac.compare_digest(
-            self.headers.get("Authorization", ""), "Bearer " + self.server.config["key"])
+            self.headers.get("Authorization", "").encode(), ("Bearer " + self.server.config["key"]).encode())
 
     def is_local_console(self):
-        host = self.headers.get("Host", "").split(":")[0]
-        return ipaddress.ip_address(self.client_address[0]).is_loopback and host in ("127.0.0.1", "localhost")
+        hosts = self.headers.get_all("Host", [])
+        port = self.server.server_port
+        return (ipaddress.ip_address(self.client_address[0]).is_loopback and len(hosts) == 1
+                and hosts[0].lower() in (f"127.0.0.1:{port}", f"localhost:{port}"))
 
     def available_models(self):
         models = list(getattr(self.server.worker, "models", ["auto"]))
@@ -485,13 +601,25 @@ class Handler(BaseHTTPRequestHandler):
             self.locate_voice();return
         if self.path.startswith("/local/studio/"):
             self.studio_action();return
-        if self.path == "/" and self.is_local_console():
+        if self.path.startswith("/local/launcher?") and self.is_local_console():
+            query = self.path.partition("?")[2]
+            if not re.fullmatch("nonce=[a-f0-9]{32}", query):
+                self.reply(400, {"error":"invalid challenge"})
+                return
+            self.reply(200, self.server.console_gate.challenge(query[6:], self.server.config["id"], self.server.server_port))
+            return
+        if self.path == "/" and self.is_local_console() and not self.console_authorized():
+            from console_page import BOOTSTRAP
+            self.reply(200, BOOTSTRAP.encode(), "text/html; charset=utf-8", headers={
+                "Referrer-Policy":"no-referrer", "X-Frame-Options":"DENY",
+                "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"})
+        elif self.path == "/" and self.console_authorized():
             creds=azure_credentials(self.server.config)
             page=render_console(self.server.console_token,bool(creds),
                                 (self.server.config.get("azure_region") or "").strip(),
                                 (self.server.config.get("azure_style") or "").strip(),AZURE_STYLES)
-            self.reply(200,page.encode("utf-8"),"text/html; charset=utf-8",headers={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"})
-        elif self.path=="/local/status" and self.is_local_console():
+            self.reply(200,page.encode("utf-8"),"text/html; charset=utf-8",headers={"X-InkReader-Page":"1","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"})
+        elif self.path=="/local/status" and self.console_authorized():
             self.reply(200,self.server.dashboard_snapshot())
         elif self.path == "/v1/health" and self.authorized():
             self.reply(200, {"service": MARKER, "id": self.server.config["id"], "voice": "电脑语音",
@@ -509,11 +637,14 @@ class Handler(BaseHTTPRequestHandler):
         operation=self.path.rsplit("/",1)[-1]
         life=self.server.lifecycle
         if operation=="claim":
-            # Launcher proves its existing local pairing without exposing it
-            # to the web page or creating a new pairing/configuration.
-            if not self.authorized():
-                self.reply(403,{"error":"需要本机配对"});return
-            self.reply(200 if life.claim() else 409,life.snapshot());return
+            if not self.server.console_gate.redeem(self.headers.get("X-InkReader-Launch", "")):
+                self.reply(403, {"error":"请使用本机启动器打开"})
+                return
+            if not life.claim():
+                self.reply(409, life.snapshot())
+                return
+            self.reply(200, {"token":self.server.console_token})
+            return
         try:
             length=int(self.headers.get("Content-Length","0"))
             if not 0<length<=2048:raise ValueError()
@@ -745,7 +876,7 @@ class Handler(BaseHTTPRequestHandler):
                     stats["lastMs"]=round((time.monotonic()-started)*1000)
 
 
-def discover(config, stop, port=HTTP_PORT, diagnostic=None, discovery_port=DISCOVERY_PORT):
+def discover(config, stop, port=HTTP_PORT, diagnostic=None, discovery_port=DISCOVERY_PORT, *, on_bound=None):
     # Remain bound to wildcard through Wi-Fi/phone hotspot address changes. Windows
     # can raise transient UDP errors when the route changes; the discovery worker
     # must recover without restarting the active synthesis service.
@@ -753,6 +884,8 @@ def discover(config, stop, port=HTTP_PORT, diagnostic=None, discovery_port=DISCO
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
                 udp.bind(("0.0.0.0", discovery_port))
+                if on_bound is not None:
+                    on_bound(udp.getsockname()[1])
                 udp.settimeout(1)
                 while not stop.is_set():
                     try:
@@ -805,6 +938,7 @@ def main():
         except (OSError,ValueError):pass
     server = bind_bridge_server(config, worker,preferred)
     if args.managed_console:server.lifecycle.claim()
+    owner_path = server.console_gate.publish(config["id"], server.server_port)
     port_file.write_text(str(server.server_port), encoding="utf-8")
     stop = threading.Event()
     discovery=threading.Thread(target=discover, args=(config, stop, server.server_port, server.record_network), daemon=True)
@@ -822,6 +956,11 @@ def main():
         server.serve_forever()
     finally:
         stop.set()
+        try:
+            if owner_path.read_text() == server.console_gate.key:
+                owner_path.unlink()
+        except OSError:
+            pass
         EVIDENCE.shutdown()
         server.server_close()
         worker.close()

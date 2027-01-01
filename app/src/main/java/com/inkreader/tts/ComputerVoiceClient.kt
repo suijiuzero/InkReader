@@ -64,7 +64,7 @@ class ComputerVoiceClient(context: Context) {
             readSelections(prefs.getString("three_voice_selections", null)))
         set(value) { prefs.edit().putBoolean("three_voice", value.needsPreparation)
             .putStringSet("three_engines", value.engines.map { it.wire }.toSet())
-            .putString("three_narrator", value.narrator?.wire)
+            .putString("three_narrator", value.preferredNarrator?.wire)
             .putString("three_cast", value.cast?.wire)
             .putString("three_voice_selections", selectionsJson(value.voiceSelections).toString()).apply() }
     val cachedVoiceProfiles: Map<ThreeEngine, VoiceProfile>
@@ -80,7 +80,7 @@ class ComputerVoiceClient(context: Context) {
         prefs.edit().clear().putString("model", savedModel.wireName)
             .putBoolean("three_voice", savedChoice.needsPreparation)
             .putStringSet("three_engines", savedChoice.engines.map { it.wire }.toSet())
-            .putString("three_narrator", savedChoice.narrator?.wire)
+            .putString("three_narrator", savedChoice.preferredNarrator?.wire)
             .putString("three_cast", savedChoice.cast?.wire)
             .putString("three_voice_selections", selectionsJson(savedChoice.voiceSelections).toString()).apply()
     }
@@ -90,16 +90,10 @@ class ComputerVoiceClient(context: Context) {
     fun networkFingerprint(): String = lan.snapshot().fingerprint
 
     private fun tryEndpoint(endpoint: VoiceEndpoint, key: String, expectedId: String?, state: VoiceLanState,
-                            allowLegacy: Boolean, requireProof: Boolean): ComputerVoice? {
-        val candidate = when (val located = lan.locate(endpoint, key, expectedId, state)) {
-            is LocateResult.Verified -> located.endpoint
-            // Legacy compatibility only for an explicitly entered/current saved address
-            // or a nonce-bound UDP reply belonging to the expected pair.
-            LocateResult.Legacy -> if (allowLegacy && !requireProof && !endpoint.modern) endpoint else return null
-            LocateResult.Rejected -> return null
-        }
-        val exactId = expectedId ?: candidate.id
-        return runCatching { health(candidate.host, candidate.port, key, exactId, state) }.getOrNull()
+                            quick: Boolean = false): ComputerVoice? {
+        val candidate = (lan.locate(endpoint, key, expectedId, state, quick) as? LocateResult.Verified)
+            ?.endpoint ?: return null
+        return runCatching { health(candidate.host, candidate.port, key, candidate.id, state) }.getOrNull()
     }
 
     fun pair(code: String, manualHost: String = ""): ComputerVoice {
@@ -123,20 +117,28 @@ class ComputerVoiceClient(context: Context) {
             return result
         }
         for (endpoint in candidates) {
-            val result = tryEndpoint(endpoint, key, endpoint.id.takeIf { it.isNotEmpty() }, state,
-                allowLegacy = true, requireProof = false) ?: continue
+            val result = tryEndpoint(endpoint, key, endpoint.id.takeIf { it.isNotEmpty() }, state, quick = manualHost.isBlank()) ?: continue
             return finish(result)
         }
         if (manualHost.isBlank()) {
             val located = lan.locateFallback(key, null, state, "", VOICE_PORTS.first())
             located?.let { ep -> runCatching { health(ep.host, ep.port, key, ep.id, state) }.getOrNull()?.let { return finish(it) } }
         }
-        error("未连接到电脑。请确认同一可互通的局域网、热点客户端可访问手机、VPN 允许局域网；也可填写电脑 WLAN IPv4 地址")
+        error("未验证电脑身份。请先更新墨阅电脑语音服务，再确认同一可互通的局域网、热点客户端可访问手机、VPN 允许局域网；也可填写电脑 WLAN IPv4 地址")
     }
 
     fun connect(): ComputerVoice? {
         if (!enabled) return null
-        if (!DISCOVERY_LOCK.tryLock()) return null // A concurrent UI/service probe is already running.
+        val id = prefs.getString("id", null) ?: return null
+        val key = prefs.getString("key", null) ?: return null
+        val network = networkFingerprint()
+        val voice = probes.run(listOf(id, key, network, savedAddress)) { connectOnce() } ?: return null
+        return voice.takeIf { enabled && networkFingerprint() == network &&
+            prefs.getString("id", null) == it.id && prefs.getString("key", null) == it.key && savedAddress == it.host }
+    }
+
+    private fun connectOnce(): ComputerVoice? {
+        DISCOVERY_LOCK.lockInterruptibly()
         try {
             val key = prefs.getString("key", "").orEmpty()
             val id = prefs.getString("id", "").orEmpty()
@@ -144,23 +146,16 @@ class ComputerVoiceClient(context: Context) {
             val state = lan.snapshot()
             val savedHost = savedAddress
             val savedPort = prefs.getInt("port", 37262).takeIf { it in 1..65535 } ?: 37262
-            val requireProof = prefs.getInt("discovery_version", 0) >= 2
             fun finish(voice: ComputerVoice): ComputerVoice? {
                 // Do not cache a stale route that completed just after a network switch.
                 if (lan.snapshot().fingerprint != state.fingerprint) return null
                 return acceptHealth(voice, updateAddress = true)
             }
-            val previousNet = prefs.getString("discovery_network", null)
             if (VoiceAddress.valid(savedHost) && state.currentHost(savedHost)) {
-                val saved = VoiceEndpoint(savedHost, savedPort, id, requireProof)
-                // A legacy server's previous address is tried only on its established LAN;
-                // after migration use fresh nonce/ID discovery rather than attaching to an old IP.
-                tryEndpoint(saved, key, id, state,
-                    allowLegacy = previousNet == null || previousNet == state.fingerprint,
-                    requireProof = requireProof)?.let { return finish(it) }
+                tryEndpoint(VoiceEndpoint(savedHost, savedPort, id), key, id, state)?.let { return finish(it) }
             }
             for (endpoint in lan.discover(id, state)) {
-                val result = tryEndpoint(endpoint, key, id, state, allowLegacy = true, requireProof = requireProof) ?: continue
+                val result = tryEndpoint(endpoint, key, id, state, quick = true) ?: continue
                 return finish(result)
             }
             // Hotspots and some VPN/firewall setups block UDP; a bounded private-subnet
@@ -186,12 +181,10 @@ class ComputerVoiceClient(context: Context) {
         try {
             val key = prefs.getString("key", "").orEmpty()
             val id = prefs.getString("id", "").orEmpty()
-            val requireProof = prefs.getInt("discovery_version", 0) >= 2
             val state = lan.snapshot()
             val ports = (listOf(prefs.getInt("port", 37262)) + VOICE_PORTS).filter { it in 1..65535 }.distinct()
             for (port in ports) {
-                val voice = tryEndpoint(VoiceEndpoint(host.trim(), port, id, requireProof), key, id, state,
-                    allowLegacy = true, requireProof = requireProof) ?: continue
+                val voice = tryEndpoint(VoiceEndpoint(host.trim(), port, id), key, id, state) ?: continue
                 check(lan.snapshot().fingerprint == state.fingerprint) { "网络已切换，请重试" }
                 return acceptHealth(voice, updateAddress = true) ?: error("配对状态已改变，请重试")
             }
@@ -470,6 +463,7 @@ class ComputerVoiceClient(context: Context) {
 
     companion object {
         private const val MARKER = VOICE_MARKER
+        private val probes = SharedProbe<List<String>, ComputerVoice?>()
         private val DISCOVERY_LOCK = ReentrantLock()
         private var lastFallbackKey = ""
         private var lastFallbackAt = 0L

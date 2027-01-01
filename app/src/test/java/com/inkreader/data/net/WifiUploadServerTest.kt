@@ -33,7 +33,7 @@ class WifiUploadServerTest {
 
 
     private val token = "0123456789abcdef0123456789abcdef"
-    private val port = 18790
+    private val port get() = server.listeningPort
     private lateinit var inbox: File
     private lateinit var server: WifiUploadServer
     private val received = CopyOnWriteArrayList<File>()
@@ -42,7 +42,7 @@ class WifiUploadServerTest {
     @Before
     fun setUp() {
         inbox = Files.createTempDirectory("wifi-inbox-test").toFile()
-        server = WifiUploadServer(inbox, token, { files -> received += files }, port = port)
+        server = WifiUploadServer(inbox, token, { files -> received += files }, port = 0)
         server.start(2000, true)
         // NanoHTTPD 的 start 是异步的，给它一点时间把 ServerSocket 挂上
         waitUntilListening()

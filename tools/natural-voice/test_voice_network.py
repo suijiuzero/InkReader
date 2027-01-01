@@ -1,5 +1,5 @@
 """Controlled loopback tests of v2 discovery; never contacts the production port."""
-import hmac,http.client,json,socket,threading,time,unittest
+import hmac,http.client,json,queue,socket,threading,time,unittest
 from bridge import BridgeServer, discover, voice_locate_proof, MARKER
 from test_bridge import FakeWorker
 
@@ -44,12 +44,14 @@ class VoiceNetwork(unittest.TestCase):
         self.assertEqual(self.request("/v1/locate?nonce="+NONCE,{"Host":"10.5.1.9:"+str(self.server.server_port)})[0],403)
         self.assertEqual(self.server.dashboard_snapshot()["network"]["tcpRejected"],5)
     def test_udp_unicast_without_secret(self):
-        # Reserve an isolated UDP port; production 37261 is never touched.
-        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as tmp:
-            tmp.bind(("127.0.0.1",0));port=tmp.getsockname()[1]
+        # Windows can reset the client if its first datagram beats bind().
+        ready = queue.SimpleQueue()
         stop=threading.Event();counts=[]
-        th=threading.Thread(target=discover,args=(CONFIG,stop,self.server.server_port,counts.append,port),daemon=True);th.start()
+        th=threading.Thread(target=discover,args=(CONFIG,stop,self.server.server_port,counts.append,0),
+                            kwargs={"on_bound": ready.put},daemon=True)
+        th.start()
         try:
+            port = ready.get(timeout=5)
             with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as c:
                 c.settimeout(.25);payload=json.dumps({"service":MARKER,"nonce":NONCE,"version":2}).encode()
                 got=None
@@ -59,7 +61,10 @@ class VoiceNetwork(unittest.TestCase):
                     except socket.timeout:continue
                 self.assertIsNotNone(got);self.assertEqual(got["id"],CONFIG["id"]);self.assertEqual(got["port"],self.server.server_port)
                 self.assertEqual(got["nonce"],NONCE);self.assertEqual(got["discoveryVersion"],2)
-                self.assertNotIn(CONFIG["key"],json.dumps(got));self.assertIn("udpReplies",counts)
+                self.assertNotIn(CONFIG["key"],json.dumps(got))
+                # Diagnostic callback runs after sendto; finish that iteration first.
+                stop.set(); th.join(2)
+                self.assertIn("udpReplies",counts)
         finally:stop.set();th.join(2)
     def test_proof_vector(self):
         nonce,id,host,port="b"*32,"a"*32,"192.168.43.10",37262

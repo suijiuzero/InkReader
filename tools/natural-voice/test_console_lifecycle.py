@@ -55,8 +55,18 @@ class WireTests(unittest.TestCase):
         self.assertEqual(self.post("claim")[0],403)
         self.assertEqual(self.post("pulse",headers={})[0],403)
         self.assertEqual(self.post("pulse",headers={"Host":"192.168.1.2","X-InkReader-Console":self.csrf})[0],403)
-        self.assertEqual(self.post("claim",headers={"Authorization":"Bearer "+self.key})[0],200)
-        self.assertTrue(json.loads(self.req("/local/status")[1])["console"]["managed"])
+        self.assertEqual(self.post("claim",headers={"Authorization":"Bearer "+self.key})[0],403)
+        gate=self.s.console_gate
+        from unittest.mock import patch
+        with patch("bridge.time.monotonic",return_value=1):
+            expired=gate.challenge("1"*32,self.s.config["id"],self.s.server_port)["challenge"]
+        with patch("bridge.time.monotonic",return_value=47):
+            self.assertFalse(gate.redeem(expired+"."+gate.sign("open-v1:"+expired)))
+        challenge=gate.challenge("0"*32,self.s.config["id"],self.s.server_port)["challenge"]
+        ticket=challenge+"."+gate.sign("open-v1:"+challenge)
+        self.assertEqual(self.post("claim",headers={"X-InkReader-Launch":ticket})[0],200)
+        self.assertEqual(self.post("claim",headers={"X-InkReader-Launch":ticket})[0],403)
+        self.assertTrue(json.loads(self.req("/local/status",headers={"X-InkReader-Console":self.csrf})[1])["console"]["managed"])
     def test_close_last_tab_http(self):
         self.assertEqual(self.post("pulse")[0],200)
         self.assertEqual(self.post("pulse",self.b)[0],200)
@@ -68,7 +78,8 @@ class WireTests(unittest.TestCase):
         c=http.client.HTTPConnection("127.0.0.1",self.s.server_port,timeout=5)
         c.request("POST","/local/console/watch",json.dumps(dict(session=self.a)).encode(),{"X-InkReader-Console":self.csrf})
         r=c.getresponse();self.assertEqual(r.status,200);self.assertEqual(r.read(len(b"data: online\n\n")),b"data: online\n\n")
-        self.assertEqual(len(self.s.watches),1)
+        with self.s.admission_lock:
+            self.assertEqual(sum(pool is self.s.watch_slots for pool in self.s.admission.values()),1)
         # All original ordinary service slots remain free even with watch.
         acquired=[self.s.slots.acquire(False) for _ in range(8)]
         self.assertTrue(all(acquired))

@@ -52,7 +52,7 @@ fun SettingsScreen(container: AppContainer, onBack: () -> Unit, onOpenHelp: () -
                 val prev = prefs
                 val next = transform(prev)
                 prefs = next
-                container.prefs.save(next)
+                container.prefs.save(next, prev)
                 if (next.theme != prev.theme) container.library.syncUiTheme()
             },
             modifier = Modifier.weight(1f)

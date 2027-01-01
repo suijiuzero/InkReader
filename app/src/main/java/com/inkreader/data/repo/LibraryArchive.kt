@@ -24,7 +24,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
     companion object {
         private val gate = Any()
         private const val MAX_BYTES = 4L * 1024 * 1024 * 1024
-        private val pathPattern = Regex("(?:library\\.json|(?:chapters|rich)/[0-9]+/[0-9]+\\.(?:txt|rich)|covers/[0-9]+\\.bin|notes/[0-9]+\\.json|(?:images|backgrounds)/[a-f0-9]{64}\\.img)")
+        private val pathPattern = Regex("(?:library\\.json|fonts/[a-f0-9]{64}\\.ttf|(?:chapters|rich)/[0-9]+/[0-9]+\\.(?:txt|rich)|covers/[0-9]+\\.bin|notes/[0-9]+\\.json|(?:images|backgrounds)/[a-f0-9]{64}\\.img)")
         private val preferenceKeys = setOf("font_size", "line_height", "para_spacing", "font", "theme", "page_mode", "page_animation",
             "margin", "volume_key_turn", "tag_sound", "chapter_flash", "indent", "brightness", "letter_spacing", "shelf_sort", "shelf_view", "tts_rate", "tts_pitch", "tts_timer")
         private fun checkpoint() { if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException() }
@@ -112,9 +112,10 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                     if (key in preferenceKeys && value != null) preferences.put(key, JSONObject().put("type", value.javaClass.simpleName).put("value", value))
                 }
                 val autoTurn = if (bookId == null) com.inkreader.data.prefs.PrefsStore(context).loadAutoTurn() else null
-                val manifest = JSONObject().put("scope", if (bookId == null) "library" else "book")
+                val extras = if (bookId == null) ArchiveExtras.snapshot(context, ::add) else null
+                val manifest = JSONObject().put("reader_extras", extras).put("scope", if (bookId == null) "library" else "book")
                     .put("auto_turn", autoTurn?.let { JSONObject().put("seconds", it.seconds).put("minutes", it.minutes) } ?: JSONObject.NULL)
-                    .put("format", "ink-reader-library").put("version", 4).put("books", books)
+                    .put("format", "ink-reader-library").put("version", 5).put("books", books)
                     .put("reader_background_global", globalBackground?.encode() ?: JSONObject.NULL)
                     .put("groups", if (bookId == null) rows("groups", "ORDER BY sort_order,id") else
                         rows("groups", "WHERE id=?", arrayOf(books.getJSONObject(0).optLong("group_id").toString())))
@@ -139,6 +140,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
         val prefs = context.getSharedPreferences("ink_prefs", Context.MODE_PRIVATE)
         val rollbackKeys = preferenceKeys + setOf("auto_turn_seconds", "auto_turn_minutes")
         val originalPrefs = prefs.all.filterKeys { it in rollbackKeys }
+        val extras = ArchiveExtras(context)
         var prefsChanged = false
         val obsolete = ArrayList<String>(); var obsoleteCover = ""
         try {
@@ -161,7 +163,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                 }
             }
             val manifest = JSONObject(File(staging, "library.json").readText())
-            require(manifest.getString("format") == "ink-reader-library" && manifest.getInt("version") in 1..4)
+            require(manifest.getString("format") == "ink-reader-library" && manifest.getInt("version") in 1..5)
             val expectedFiles = manifest.getJSONObject("files")
             require(expectedFiles.keys().asSequence().toSet() == hashes.keys - "library.json")
             expectedFiles.keys().forEach { name -> val expected = expectedFiles.getJSONObject(name)
@@ -292,7 +294,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                             }
                             require(value.isFinite() && value in range) { "Invalid preference value" }
                         }
-                        if (expectedType == "Integer") require(row.getInt("value") in 0..1440)
+                        if (expectedType == "Integer") require(row.getInt("value") in -1..1440)
                         if (expectedType == "String") require(row.getString("value").length <= 200)
                         when (row.getString("type")) {
                             "Float" -> editor.putFloat(key, row.getDouble("value").toFloat())
@@ -300,6 +302,9 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
                             "Boolean" -> editor.putBoolean(key, row.getBoolean("value")); "String" -> editor.putString(key, row.getString("value"))
                             else -> error("Unsupported preference")
                         }
+                    }
+                    if (manifest.getInt("version") >= 5) {
+                        extras.restore(manifest.getJSONObject("reader_extras"), hashes, ::source)
                     }
                     prefsChanged = true; check(editor.commit())
                 }
@@ -310,6 +315,7 @@ class LibraryArchive(private val context: Context, private val db: InkDb, privat
             books.length()
         } catch (t: Throwable) {
             db.inTransaction { files.withMediaWrite { stagedBackgrounds.filter { it !in backgrounds.favoriteKeys() }.forEach { AtomicFile(backgrounds.assetFile(it)).delete() } } }
+            runCatching { extras.rollback() }.onFailure(t::addSuppressed)
             stagedChapters.forEach { files.deleteChapter(it) }; stagedCovers.forEach { files.deleteCover(it) }
             newNotes.forEach { AtomicFile(File(notes, "book_$it.json")).delete() }
             if (replaceBook != null && previousNotes != null) {
