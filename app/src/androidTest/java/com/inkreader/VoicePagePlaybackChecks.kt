@@ -34,7 +34,7 @@ import java.util.UUID
  * Only model and multi-voice enabled prefs are temporarily overridden, restored before finish.
  */
 object VoicePagePlaybackChecks {
-    fun run(runner: Instrumentation) {
+    fun run(runner: Instrumentation, punctuationOnly: Boolean = false) {
         val target = runner.targetContext
         // Instrumentation.onStart can run before Application.onCreate; wait for main initialization.
         runner.runOnMainSync { }
@@ -107,16 +107,47 @@ object VoicePagePlaybackChecks {
         try {
             check(client.paired && client.enabled && client.connect()!=null) {"Original paired PC unreachable"}
             main { container=AppContainer(isolated);containerCreated=true;field.set(app,container) }
-            val body = ("清晨的海风吹过木桥石阶与窗灯沿着河岸慢慢前行远处山影映入水中我们静静望着天空的云朵逐渐铺开"
+            val body = if (punctuationOnly) "清晨，海风从窗外吹来，远方的灯塔亮起了温暖的灯光。……我们继续向前走。！？一路顺风。。”晨光照亮了安静的海岸，白色的帆船缓缓驶来。"
+                else ("清晨的海风吹过木桥石阶与窗灯沿着河岸慢慢前行远处山影映入水中我们静静望着天空的云朵逐渐铺开"
                 + "院子里的树叶轻轻摇动浅色鸟儿飞过山坡远方的灯光穿过薄雾").repeat(8)+"。"
             val book = runBlocking {
                 val b=container.repo.createManualBook("AUDIT_GENERATED_PAGE_SPEECH","")
                 val ch=container.repo.chapters(b).single()
                 container.repo.saveChapterText(ch,body);b
             }
+            if (punctuationOnly) {
+                check(raw.edit().putString("model",ComputerVoiceModel.XIAOXIAO.wireName).putBoolean("three_voice",false).commit())
+            }
             activity=runner.startActivitySync(Intent(target,MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
             val act=checkNotNull(activity)
+            if (punctuationOnly) {
+                // Open the production listening page from the actual mini player.
+                val chosen = "电脑 · 晓晓"
+                val ranges = SentenceSplitter.split(body)
+                check(ranges.count { r -> r.all { !body[it].isLetterOrDigit() } } >= 2)
+                main { TtsService.startReading(act,book,0,0,SleepMode.OFF) }
+                await("First Xiaoxiao audio did not start") {
+                    TtsBus.state.value.let { it.active && it.playing && !it.buffering && it.computerVoice && it.actualVoiceLabel==chosen }
+                }
+                tap("打开听书页")
+                await("Actual listening page did not open") { find("收起听书")!=null }
+                // Verify the source remains the PC through every intervening unit.
+                val expectedEnd = ranges.last().first
+                val deadline = SystemClock.elapsedRealtime() + 35000
+                var reachedLast = false
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    val state = TtsBus.state.value
+                    if (!state.active) break
+                    check(state.computerVoice) { "Connection disappeared during punctuation" }
+                    check(state.actualVoiceLabel.isEmpty() || state.actualVoiceLabel == chosen) { "Unexpected phone fallback" }
+                    if (state.speechOffset >= expectedEnd && state.actualVoiceLabel == chosen) { reachedLast = true; break }
+                    Thread.sleep(20)
+                }
+                check(reachedLast) { "Continuous PC playback after punctuation not observed" }
+                check(client.connect()!=null && client.paired)
+                passed+="production listening page: continuous real computer Xiaoxiao playback across punctuation, no phone fallback, original pair still authenticated"
+            } else {
             // The actual shared settings component, not a fake UI.
             main { act.setContent { InkTheme(readerTheme=ReaderTheme.MIST) {
                 Column(androidx.compose.ui.Modifier.verticalScroll(rememberScrollState())) { ComputerVoiceSettings() }
@@ -193,6 +224,7 @@ object VoicePagePlaybackChecks {
             pageTest(ComputerVoiceModel.XIAOXIAO)
             check(client.connect()!=null && client.paired)
             passed+="original PC pair still authenticated after both engines"
+            }
             result=Activity.RESULT_OK
         } catch (e:Throwable) {
             failure=e.javaClass.simpleName+": "+(e.message ?: "test failed")

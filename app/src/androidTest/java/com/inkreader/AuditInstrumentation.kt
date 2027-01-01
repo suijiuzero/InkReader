@@ -48,6 +48,9 @@ class AuditInstrumentation : Instrumentation() {
     override fun onCreate(arguments: Bundle?) { auditArguments = arguments; super.onCreate(arguments); start() }
 
     override fun onStart() {
+        if (auditArguments?.getString("voicePunctuationPlayback") == "true") {
+            VoicePagePlaybackChecks.run(this, punctuationOnly = true); return
+        }
         if (auditArguments?.getString("voicePagePlayback") == "true") {
             VoicePagePlaybackChecks.run(this); return
         }

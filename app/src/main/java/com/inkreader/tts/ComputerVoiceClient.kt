@@ -276,9 +276,13 @@ class ComputerVoiceClient(context: Context) {
                         JSONObject(stream.readNBytesCompat(2048).toString(Charsets.UTF_8)).optString("code")
                     }
                 }.getOrNull()
-                val code = known?.takeIf { it in setOf("sapi_busy", "sapi_speak_failed", "sapi_output_failed",
-                    "sapi_read_failed", "sapi_worker_timeout", "sapi_worker_protocol", "cloud_unavailable", "invalid_audio") }
-                    ?: when (response) { 403 -> "pairing_rejected"; 400 -> "sentence_rejected"; 503 -> "pc_unavailable"; else -> "http_error" }
+                val code = when (response) {
+                    401, 403 -> "pairing_rejected"
+                    429 -> "sapi_busy"
+                    400 -> "sentence_rejected"
+                    else -> known?.takeIf { it in PC_UTTERANCE_CODES } ?:
+                        if (response == 503) "pc_unavailable" else "pc_request_failed"
+                }
                 throw ComputerVoiceFailure(code, response == 503 && code != "cloud_unavailable" && code != "sapi_worker_timeout")
             }
             val audio = connection.inputStream.use { it.readNBytesCompat(12_000_000) }

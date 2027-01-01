@@ -725,14 +725,25 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         preparationJob?.cancel(); preparationJob = null
         nextPreparationAt = 0L
         TtsBus.update { it.copy(computerVoice = true, threeVoiceStatus = if (computerThreeEnabled)
-            "电脑已重新连接 · 继续预热" else "") }
+            "电脑语音可用 · 继续预热" else "") }
     }
 
     private fun computerFailed(reason: String = "connection_failed") {
+        val route = computer
         computer = null
         lastComputerFailure = reason
-        nextComputerProbeAt = SystemClock.elapsedRealtime() + 5_000
         invalidateQueue()
+        if (route != null && computerModel.usesComputer && keepRouteAfterFailure(reason)) {
+            // Deliver this unit once on the phone. Reuse the proven route at the next
+            // boundary; do not rediscover the LAN or replay this failed sentence.
+            if (pendingComputer == null) pendingComputer = route
+            val origin = phonePlaybackOrigin(computerModel, reason)
+            TtsBus.update { it.copy(computerVoice = true, buffering = false, threeVoicePlaying = false,
+                actualVoiceLabel = "", actualVoiceDetail = origin.detail, threeVoiceStatus = origin.detail) }
+            if (ttsReady) speakCurrent() else if (TtsBus.state.value.engineMissing) pauseSpeaking() else startTicker()
+            return
+        }
+        nextComputerProbeAt = SystemClock.elapsedRealtime() + 5_000
         if (pendingComputer != null && computerModel.usesComputer) {
             applyPendingComputer()
             TtsBus.update { it.copy(buffering = false, threeVoicePlaying = false) }
@@ -762,7 +773,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         // On a known paginated reader submit exactly one unit. On a layout
         // change we can switch at a verified completion without a queued unit
         // already speaking beyond the new boundary.
-        val prefetch = if (pageBoundariesByChapter.containsKey(chapterPos)) 0 else PREFETCH
+        val prefetch = if (pendingComputer != null || pageBoundariesByChapter.containsKey(chapterPos)) 0 else PREFETCH
         val end = minOf(sentences.lastIndex, sentencePos + prefetch)
         while (queuedThrough < end) {
             val index = queuedThrough + 1
@@ -923,7 +934,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
                 sentencePos = idx
                 actualSpeechOffset = sentences.getOrNull(idx)?.first ?: -1
                 val origin = phonePlaybackOrigin(computerModel, lastComputerFailure)
-                TtsBus.update { it.copy(computerVoice = false, threeVoicePlaying = false,
+                TtsBus.update { it.copy(computerVoice = pendingComputer != null, threeVoicePlaying = false,
                     actualVoiceLabel = origin.label, actualVoiceDetail = origin.detail, speechOffset = actualSpeechOffset) }
                 publishState()
             }

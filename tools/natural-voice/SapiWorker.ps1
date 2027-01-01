@@ -74,6 +74,12 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         $voice.Speak($xml, 8) | Out-Null
         $failure = 'sapi_read_failed'
         [byte[]]$pcm = $stream.GetData()
+        # A page edge or sentence splitter can leave just a quote or ellipsis.
+        # SAPI intentionally emits no samples for this input. Keep the original
+        # cursor/offset and render an 80-ms pause, never mask empty spoken text.
+        if ($pcm.Length -eq 0 -and $safeText -match '^[\p{P}\p{Z}\s]+$') {
+            $pcm = [byte[]]::new(3528)  # 22050 Hz, mono 16-bit, 80 ms
+        }
         if ($pcm.Length -eq 0 -or $pcm.Length % 2 -ne 0) { throw 'Invalid PCM' }
         $buffer = [IO.MemoryStream]::new()
         $writer = [IO.BinaryWriter]::new($buffer)

@@ -29,6 +29,13 @@ internal fun actualComputerOrigin(audio: ComputerAudio, model: ComputerVoiceMode
     }
     return PlaybackOrigin(label, details)
 }
+/** A valid HTTP reply about one utterance or a local player error is not a lost LAN route. */
+internal val PC_UTTERANCE_CODES = setOf("sapi_busy", "sapi_select_failed", "sapi_speak_failed",
+    "sapi_output_failed", "sapi_read_failed", "sapi_worker_timeout", "sapi_worker_protocol", "sapi_unavailable",
+    "cloud_unavailable", "invalid_audio", "bridge_unavailable", "request_invalid")
+internal fun keepRouteAfterFailure(reason: String) = reason in PC_UTTERANCE_CODES ||
+    reason in setOf("sentence_rejected", "pc_unavailable", "media_error", "pc_request_failed")
+
 internal fun phonePlaybackOrigin(model: ComputerVoiceModel, failure: String?): PlaybackOrigin {
     if (!model.usesComputer) return PlaybackOrigin("手机系统 TTS", "已明确选择手机系统 TTS，不调用电脑合成")
     val detail = when (failure) {
@@ -37,7 +44,10 @@ internal fun phonePlaybackOrigin(model: ComputerVoiceModel, failure: String?): P
         "pairing_rejected" -> "电脑身份验证失败 · 暂用手机系统 TTS"
         "sentence_rejected" -> "电脑未接受此段 · 暂用手机系统 TTS"
         "invalid_audio", "media_error" -> "电脑音频无法播放 · 暂用手机系统 TTS"
-        "pc_unavailable", "sapi_unavailable", "sapi_speak_failed", "cloud_unavailable", "sapi_worker_protocol" ->
+        "sapi_select_failed" -> "电脑音色选择失败 · 本段暂用手机系统 TTS"
+        "sapi_read_failed", "sapi_output_failed" -> "电脑未能生成有效音频 · 本段暂用手机系统 TTS"
+        "pc_unavailable", "sapi_unavailable", "sapi_speak_failed", "cloud_unavailable", "sapi_worker_protocol",
+        "bridge_unavailable", "request_invalid", "pc_request_failed" ->
             "电脑合成暂不可用 · 暂用手机系统 TTS"
         else -> "电脑未连接或连接中断 · 暂用手机系统 TTS"
     }
