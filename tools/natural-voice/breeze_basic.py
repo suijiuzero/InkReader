@@ -201,6 +201,8 @@ class BreezeSupervisor:
         self.reserved = False
         self.cache = OrderedDict()
         self.cache_bytes = 0
+        self.recipe_key = None
+        self.stats = dict(cacheHits=0, generated=0, lastRate=None, lastPitch=None, lastChars=None)
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirects())
         self.monitor = None
         if self.installation:
@@ -209,13 +211,16 @@ class BreezeSupervisor:
 
     @property
     def available(self):
-        return self.installation is not None and not self.closed.is_set()
+        if self.installation is None or self.closed.is_set():return False
+        _,exe,model,voices,voice,_=self.installation
+        try:return exe.is_file() and model.is_file() and (voices/(voice+".breeze")).is_file()
+        except OSError:return False
 
     def snapshot(self):
         proc = self.proc
         resident = proc is not None and proc.poll() is None
         return {"available": self.available, "resident": resident,
-                "profile": self.profile if resident else None}
+                "profile": self.profile if resident else None, **self.stats}
 
     def _idle_loop(self):
         while not self.closed.wait(5):
@@ -341,22 +346,45 @@ class BreezeSupervisor:
             self._stop()
             raise
 
-    def synthesize(self, text, rate, pitch):
+    def studio_recipe(self):
+        """Stable local recipe receipt; never include raw paths or reference material."""
+        import hashlib
+        if not self.available:raise ValueError("Breeze unavailable")
+        _,exe,model,voices,voice,mode=self.installation
+        path=voices/(voice+".breeze")
+        stat=lambda p:(p.stat().st_size,p.stat().st_mtime_ns)
+        if not 0 < path.stat().st_size <= 1024*1024:raise ValueError("invalid voice receipt")
+        signature=("breeze-v1",stat(exe),stat(model),hashlib.sha256(path.read_bytes()).hexdigest(),mode,2,42,70)
+        return hashlib.sha256(repr(signature).encode("utf8")).hexdigest()
+
+    def synthesize_studio(self,text,rate,pitch,reader_busy):
+        if reader_busy():raise BreezeFailure("breeze_busy")
+        return self.synthesize(text,rate,pitch,studio_busy=reader_busy)
+
+    def synthesize(self, text, rate, pitch, *, studio_busy=None):
         if not self.available:
             raise BreezeFailure("breeze_unavailable")
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
             raise BreezeFailure("request_invalid")
         if not any(c.isalnum() for c in text):
             return _wav(bytes(3840), rate, pitch)  # punctuation-only page fragment
-        if not self.lock.acquire(timeout=2):
+        if not self.lock.acquire(timeout=.05 if studio_busy is not None else 40):
             raise BreezeFailure("breeze_busy")
         try:
             if self.closed.is_set():
                 raise BreezeFailure("breeze_unavailable")
-            key = (text, rate, pitch)
+            if studio_busy is not None and studio_busy():raise BreezeFailure("breeze_busy")
+            try:recipe=self.studio_recipe()
+            except (OSError,ValueError) as exc:raise BreezeFailure("breeze_unavailable") from exc
+            if recipe!=self.recipe_key:
+                if self.recipe_key is not None:self._stop()
+                self.cache.clear();self.cache_bytes=0;self.recipe_key=recipe
+            self.stats.update(lastRate=rate,lastPitch=pitch,lastChars=len(text))
+            key = (recipe, text, rate, pitch)
             if key in self.cache:
                 self.last_use = time.monotonic()
                 self.cache.move_to_end(key)
+                self.stats["cacheHits"]+=1
                 return self.cache[key]
             self._start()
             voice = self.installation[4]
@@ -389,6 +417,7 @@ class BreezeSupervisor:
                 self._stop()
                 raise BreezeFailure("invalid_audio") from exc
             # Keep at most 24 recently completed exact utterances, memory only.
+            self.stats["generated"]+=1
             self.cache[key] = audio
             self.cache_bytes += len(audio)
             while len(self.cache) > 24 or self.cache_bytes > 12 * 1024 * 1024:

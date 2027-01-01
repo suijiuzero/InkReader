@@ -295,17 +295,30 @@ class ComputerVoiceClient(context: Context) {
                 }
                 throw ComputerVoiceFailure(code, response == 503 && code !in setOf("cloud_unavailable", "sapi_worker_timeout", "breeze_busy", "breeze_unavailable", "breeze_timeout", "basic_busy", "basic_unavailable", "basic_timeout"))
             }
-            val audio = connection.inputStream.use { it.readNBytesCompat(12_000_000) }
+            val isBreeze = selected.wireName == "breeze"
+            val audio = try {
+                connection.inputStream.use { it.readNBytesCompat(if (isBreeze) MAX_BREEZE_WAV_BYTES + 1 else 12_000_000) }
+            } catch (e: IllegalStateException) {
+                // readNBytesCompat enforces the limit before allocating the extra bytes.
+                if (isBreeze) throw ComputerVoiceFailure("invalid_audio", false, e)
+                throw e
+            }
+            if (isBreeze && !validBreezeWav(audio)) throw ComputerVoiceFailure("invalid_audio", false)
             if (!(audio.size > 44 && audio.copyOfRange(0, 4).contentEquals("RIFF".toByteArray()) &&
                 audio.copyOfRange(8, 12).contentEquals("WAVE".toByteArray())))
                 throw ComputerVoiceFailure("invalid_audio", true)
+            val actualSource = connection.getHeaderField("X-InkReader-Voice-Source")
+            val actualModel = connection.getHeaderField("X-InkReader-Voice-Model")
+            // A dynamic Breeze request must not silently accept a legacy or mismatched
+            // sound. Explicit fallback is handled by the reader service and labelled.
+            if (!breezeSourceMatches(selected.wireName, actualSource, actualModel))
+                throw ComputerVoiceFailure("invalid_audio", false)
             return ComputerAudio(audio,
                 connection.getHeaderField("X-InkReader-Voice-Mode")?.takeIf { it in setOf("system","fallback","neural") },
                 connection.getHeaderField("X-InkReader-Voice-Status")?.takeIf { it in setOf("ready","queued","running","deferred","unavailable","ineligible") },
-                connection.getHeaderField("X-InkReader-Voice-Source")?.takeIf { source -> source in COMPUTER_AUDIO_SOURCES &&
-                    (source != "pc_basic" || connection.getHeaderField("X-InkReader-Voice-Model") == selected.wireName) },
-                selected.title.takeIf { connection.getHeaderField("X-InkReader-Voice-Source") in setOf("pc_basic", "pc_breeze") &&
-                    connection.getHeaderField("X-InkReader-Voice-Model") == selected.wireName })
+                actualSource?.takeIf { source -> source in COMPUTER_AUDIO_SOURCES &&
+                    (source !in setOf("pc_basic", "pc_breeze") || actualModel == selected.wireName) },
+                selected.title.takeIf { actualSource in setOf("pc_basic", "pc_breeze") && actualModel == selected.wireName })
         } catch (e: ComputerVoiceFailure) { throw e }
         catch (e: java.net.SocketTimeoutException) { throw ComputerVoiceFailure(if (selected.timeoutMs > 12000) "basic_timeout" else "timeout", false, e) }
         catch (e: java.io.IOException) { throw ComputerVoiceFailure("connection_failed", false, e) }

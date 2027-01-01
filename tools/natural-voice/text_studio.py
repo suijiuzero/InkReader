@@ -89,9 +89,10 @@ def get_ffmpeg():
     return None
 
 class TextStudio:
-    def __init__(self,root,worker,palette,playback_busy,system_synth,ffmpeg=None):
+    def __init__(self,root,worker,palette,playback_busy,system_synth,ffmpeg=None,basic_providers=None):
         self.root=Path(root);self.worker=worker;self.palette=palette
         self.playback_busy=playback_busy;self.system_synth=system_synth
+        self.basic_providers=basic_providers if basic_providers is not None else {}
         self._ffmpeg=ffmpeg;self._ffmpeg_checked=ffmpeg is not None
         self.lock=threading.RLock();self.jobs={};self.loaded=False;self.unavailable=[]
         self.active=None;self.cancelled=threading.Event();self.stopped=threading.Event();self.thread=None
@@ -144,7 +145,8 @@ class TextStudio:
             if j["schema"]!=1 or j["id"]!=id or j["status"] not in STATUSES:return False
             text=j["text"];options=j["options"];chunks=j["chunks"]
             if not isinstance(text,str) or not 1<=len(text)<=MAX_TEXT or not isinstance(chunks,list) or len(chunks)>MAX_TEXT or "".join(chunks)!=text:return False
-            if options.get("engine") not in ("system","qwen","cosy") or not isinstance(options.get("voice"),str) or options.get("format") not in ("wav","mp3"):return False
+            engine=options.get("engine")
+            if (engine not in ("system","qwen","cosy","breeze") and not (isinstance(engine,str) and re.fullmatch(r"basic:[a-z0-9][a-z0-9_-]{0,47}",engine))) or not isinstance(options.get("voice"),str) or options.get("format") not in ("wav","mp3"):return False
             if any(type(options.get(k)) not in (int,float) or not math.isfinite(options[k]) for k in ("rate","pitch")):return False
             if not isinstance(j.get("parts"),list) or any(x is not None and not isinstance(x,dict) for x in j["parts"]):return False
             if not isinstance(j.get("result"),dict) or any(k not in ("wav","mp3") or not isinstance(v,dict) for k,v in j["result"].items()):return False
@@ -156,7 +158,13 @@ class TextStudio:
         except (KeyError,ValueError,TypeError,AttributeError):return False
 
     @staticmethod
-    def _cap(engine):return 72 if engine=="system" else 120 if engine=="qwen" else 150
+    def _cap(engine):return 72 if engine=="system" else 120 if engine=="qwen" else 150 if engine=="cosy" else 70
+    @staticmethod
+    def _basic_id(engine):
+        if engine == "breeze":return "breeze"
+        return engine[6:] if isinstance(engine,str) and engine.startswith("basic:") else None
+    def _basic_provider(self,engine):
+        return self.basic_providers.get(self._basic_id(engine))
     @staticmethod
     def _recipe_sha(text,options,backend):
         return sha_bytes(json.dumps(dict(text=text,options=options,backend=backend),sort_keys=True,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf8"))
@@ -177,6 +185,10 @@ class TextStudio:
             rows=getattr(self.palette,"profiles",{}).get(en,{}).get("voices",())
             voices=[dict(id=v["id"],label=v["label"],gender=v["gender"]) for v in rows if v.get("synthesisReady",True)]
             if voices and callable(getattr(self.palette,"studio_piece",None)):engines.append(dict(id=en,label=label,voices=voices))
+        for p in self.basic_providers.values():
+            if p.available and callable(getattr(p.engine,"studio_recipe",None)) and callable(getattr(p.engine,"synthesize_studio",None)):
+                en="breeze" if p.id=="breeze" else "basic:"+p.id
+                engines.append(dict(id=en,label=p.title,voices=[dict(id=p.id,label=p.title,gender="female" if p.id=="breeze" else "unknown")]))
         return dict(engines=engines,rate=dict(min=.5,max=2.5),pitch=dict(min=.5,max=2),formats=self._formats(),limits=dict(maxChars=MAX_TEXT,maxJobs=MAX_JOBS,maxStorageBytes=MAX_STORAGE))
 
     def _validate_options(self,b):
@@ -194,6 +206,10 @@ class TextStudio:
     def _backend_recipe(self,options):
         en,voice=options["engine"],options["voice"]
         try:
+            if self._basic_id(en) is not None:
+                p=self._basic_provider(en)
+                if p is None or not p.available or voice!=p.id:raise ValueError("basic voice unavailable")
+                return p.engine.studio_recipe()
             if en!="system" and getattr(self.palette,"studio_recipe",None):return self.palette.studio_recipe(en,voice)
             if en=="system" and getattr(self.worker,"studio_recipe",None):return self.worker.studio_recipe(voice)
             # Only diagnostic stand-in workers use this simple fallback.
@@ -324,6 +340,9 @@ class TextStudio:
         if self._aborted():raise InterruptedError()
     def _piece(self,j,t):
         o=j["options"];self._wait_playback(j)
+        selected=self._basic_id(o["engine"])
+        for provider in self.basic_providers.values():
+            if provider.id!=selected:provider.engine.release_idle()
         if o["engine"]=="system":
             while not self._aborted():
                 self._wait_playback(j)
@@ -332,6 +351,22 @@ class TextStudio:
                 except StudioRetry:
                     if self._aborted():raise InterruptedError()
                     self._set(j,"waiting","reader_busy");self.cancelled.wait(.3)
+            raise InterruptedError()
+        if self._basic_id(o["engine"]) is not None:
+            from breeze_basic import BreezeFailure
+            p=self._basic_provider(o["engine"])
+            if p is None or not p.available or o["voice"]!=p.id:raise StudioError("所选电脑音色尚未就绪","voice_unavailable",503)
+            deadline=time.monotonic()+360
+            while not self._aborted():
+                self._wait_playback(j)
+                if j["status"]!="running":self._set(j,"running")
+                try:return p.engine.synthesize_studio(t,o["rate"],o["pitch"],self.playback_busy)
+                except BreezeFailure as e:
+                    if self._aborted():raise InterruptedError() from e
+                    if e.code not in ("breeze_busy","gpu_busy","ram_low_start","ram_low_runtime","lease_busy"):
+                        raise StudioError("所选电脑音色合成失败",e.code,503) from e
+                    if time.monotonic()>deadline:raise StudioError("等待电脑语音模型资源超时","resource_timeout",503)
+                    self._set(j,"waiting","reader_busy" if self.playback_busy() else e.code);self.cancelled.wait(.3)
             raise InterruptedError()
         args=(o["engine"],t,o["rate"],o["pitch"],o["voice"]);self.current_piece=args
         deadline=time.monotonic()+360;made=False

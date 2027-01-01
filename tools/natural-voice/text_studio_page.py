@@ -79,7 +79,7 @@ STUDIO_JS = r"""
 "use strict";
 const $=id=>document.getElementById(id),audio=$("studioAudio");
 const jobNames={queued:"排队中",running:"正在合成",waiting:"等待资源",cancelled:"已取消",failed:"失败",completed:"已完成"};
-const waitNames={ram_low_start:"等待可用内存达到模型启动要求",ram_low_runtime:"内存不足，已安全暂停",gpu_busy:"GPU 正忙",lease_busy:"本地模型正在服务其他任务",service_closing:"服务正在退出",synthesis_failed:"合成失败，可重试",waiting:"等待资源"};
+const waitNames={breeze_busy:"鲸鲸正在合成，听书优先",ram_low_start:"等待可用内存达到模型启动要求",ram_low_runtime:"内存不足，已安全暂停",gpu_busy:"GPU 正忙",lease_busy:"本地模型正在服务其他任务",service_closing:"服务正在退出",synthesis_failed:"合成失败，可重试",waiting:"等待资源"};
 const paths={play:"M8 5v14l12-7z",pause:"M8 5v14M16 5v14",restore:"M4 9h11a5 5 0 0 1 0 10H9M4 9l5-5M4 9l5 5",download:"M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4",delete:"M3 6h18M8 6V3h8v3M6 6l1 15h10l1-15M10 10v7m4-7v7",retry:"M20 11a8 8 0 1 0-2 7M20 4v7h-7",close:"M6 6l12 12M18 6 6 18"};
 let active=false,caps=null,capsOnline=false,capSignature="",capCheckedAt=0,listEpoch=0,jobs=[],selectedId=null,notice="",historySignature="",actionSignature="",listBusy=false,capBusy=false,busy=false;
 let audioId=null,audioURL=null,audioLoading=false,audioGeneration=0,audioRequestAbort=null,audioAttemptedId=null,waveData=null,dragging=false,playWhenReady=false;

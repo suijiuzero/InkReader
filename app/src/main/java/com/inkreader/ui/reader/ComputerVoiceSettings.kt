@@ -209,7 +209,7 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
             try {
                 val bytes = withContext(Dispatchers.IO) {
                     val voice = client.connect() ?: error("电脑未连接，请开启电脑语音服务并检查同一 Wi-Fi")
-                    val sample = if (useThree && !japanese) "清晨，门开了。她轻声说：“早啊。”他答道：“早。”" else if (japanese) "こんにちは。墨阅につながりました。日本語の本を読みましょう。" else "你好，墨阅已经连接到电脑。接下来，我会用本地语音陪你读书。"
+                    val sample = if (chosen.wireName == "breeze") "哎呀，你可算忙完啦。外面下雪了，先歇一会儿，听我讲个故事吧。" else if (useThree && !japanese) "清晨，门开了。她轻声说：“早啊。”他答道：“早。”" else if (japanese) "こんにちは。墨阅につながりました。日本語の本を読みましょう。" else "你好，墨阅已经连接到电脑。接下来，我会用本地语音陪你读书。"
                     val liveModel = BasicVoiceCatalog.resolve(voice, chosen)
                     check(liveModel.available && liveModel.previewAvailable) { "电脑尚未提供所选模型的试听" }
                     val allowThree = useThree && liveModel.supportsThreeVoice && !japanese && voiceChoice.supportedBy(voice)

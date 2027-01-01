@@ -349,7 +349,7 @@ class BridgeServer(ThreadingHTTPServer):
         self.pending_by_peer = {}
         self.telemetry_lock=threading.Lock()
         self.booted=time.monotonic()
-        self.telemetry=dict(active=0,neural=0,system=0,fallback=0,failed=0,lastMode=None,lastStatus=None,lastMs=None,lastSource=None,lastBasicModel=None,lastFailure=None,failureReasons={})
+        self.telemetry=dict(active=0,neural=0,system=0,fallback=0,failed=0,lastMode=None,lastStatus=None,lastMs=None,lastSource=None,lastBasicModel=None,lastRate=None,lastPitch=None,lastChars=None,lastFailure=None,failureReasons={})
         super().__init__(address, Handler)
         self.palette=palette
         if self.palette is None:
@@ -364,7 +364,7 @@ class BridgeServer(ThreadingHTTPServer):
         self.network_lock=threading.Lock();self.network_stats=dict(udpReplies=0,udpErrors=0,tcpProofs=0,tcpRejected=0)
         self.lifecycle=ConsoleLifecycle(self.shutdown);self.lifecycle.start()
         self.studio=TextStudio(studio_root if studio_root is not None else ROOT/".runtime"/"text-studio",
-            self.worker,self.palette,self.reader_busy,self.studio_system)
+            self.worker,self.palette,self.reader_busy,self.studio_system,basic_providers=self.basic_providers)
 
     def model_directory(self):
         available=list(getattr(self.worker,"models",["auto"]))
@@ -903,6 +903,7 @@ class Handler(BaseHTTPRequestHandler):
                     if succeeded:
                         stats["lastSource"]=actual_source
                         stats["lastBasicModel"]=model if actual_source in ("pc_basic","pc_breeze") else None
+                        stats.update(lastRate=rate,lastPitch=pitch,lastChars=len(text))
                     else:
                         stats["lastFailure"]=failure
                         reasons=stats["failureReasons"];reasons[failure]=reasons.get(failure,0)+1

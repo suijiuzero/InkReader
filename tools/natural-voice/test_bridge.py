@@ -1,7 +1,11 @@
 import http.client
 import json
+from pathlib import Path
+import tempfile
 import threading
 import unittest
+
+from breeze_basic import BreezeSupervisor
 
 from bridge import BridgeServer, build_azure_ssml, private_peer, speech_language
 
@@ -24,13 +28,17 @@ class FakeCloud:
 class BridgeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = BridgeServer(("127.0.0.1", 0), {"key": "0123456789ABCDEF", "id": "a" * 32}, FakeWorker())
+        cls.temp = tempfile.TemporaryDirectory(prefix="ink-legacy-bridge-")
+        root = Path(cls.temp.name)
+        cls.server = BridgeServer(("127.0.0.1", 0), {"key": "0123456789ABCDEF", "id": "a" * 32}, FakeWorker(),
+                                  breeze=BreezeSupervisor(root / "absent"), studio_root=root / "studio")
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls.temp.cleanup()
 
     def request(self, path, body=None, key="0123456789ABCDEF"):
         client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)

@@ -66,6 +66,29 @@ class RuntimeTests(unittest.TestCase):
             finally:
                 s.close()
 
+    def test_studio_same_recipe_cache_and_reader_priority(self):
+        class Headers(dict):
+            def get_content_type(self):return "audio/pcm"
+        class Response(io.BytesIO):
+            headers = Headers({"X-Sample-Rate": "24000", "X-Sample-Format": "s16le"})
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);make_install(root);s=BreezeSupervisor(root)
+            try:
+                with patch.object(s,"_start") as start, patch.object(s,"_open",side_effect=lambda *a:Response(PCM)) as request:
+                    with self.assertRaises(BreezeFailure) as err:s.synthesize_studio("普通测试。",1,1,lambda:True)
+                    self.assertEqual(err.exception.code,"breeze_busy");start.assert_not_called()
+                    phone=s.synthesize("普通测试。",1,1)
+                    studio=s.synthesize_studio("普通测试。",1,1,lambda:False)
+                    self.assertEqual(phone,studio);request.assert_called_once()
+                    self.assertEqual(s.snapshot()["cacheHits"],1)
+                    prior=s.studio_recipe()
+                    (root/"voices"/"voice.breeze").write_bytes(b"revision")
+                    self.assertNotEqual(prior,s.studio_recipe())
+                    self.assertEqual(s.synthesize("普通测试。",1,1),phone)
+                    self.assertEqual(request.call_count,2)
+                    self.assertEqual(len(s.cache),1)
+            finally:s.close()
+
     def test_other_owner_reservation_is_not_released(self):
         BREEZE_RESERVED.set()
         try:
@@ -118,6 +141,10 @@ class TestBreeze:
         if self.error:
             raise BreezeFailure(self.error)
         return WAV
+    def studio_recipe(self):return "fixture-breeze-recipe"
+    def synthesize_studio(self,text,rate,pitch,reader_busy):
+        if reader_busy():raise BreezeFailure("breeze_busy")
+        return self.synthesize(text,rate,pitch)
     def release_idle(self):
         self.released += 1
     def close(self):
@@ -193,6 +220,37 @@ class BridgeTests(unittest.TestCase):
         self.future.available=False
         self.assertEqual(self.call("/v1/speak",dict(text="普通测试",model="future_voice"))[0],503)
         self.assertEqual(self.call("/v1/speak",dict(text="普通测试",model="phone"))[0],400)
+
+    def test_web_studio_matches_phone_route_and_history(self):
+        import time
+        from text_studio import TextStudio
+        self.s.studio._ffmpeg_checked=True;self.s.studio._ffmpeg=None
+        caps=self.s.studio.capabilities()
+        for name in ("breeze","basic:future_voice"):
+            row=next(r for r in caps["engines"] if r["id"]==name)
+            self.assertEqual(len(row["voices"]),1)
+        # Real loopback desktop routes: paired Android request and authenticated studio API.
+        self.s.lifecycle.pulse("b"*32)
+        def studio(op,body=None):
+            c=http.client.HTTPConnection("127.0.0.1",self.s.server_port,timeout=4)
+            try:
+                c.request("GET" if body is None else "POST","/local/studio/"+op,None if body is None else json.dumps(body).encode(),{"X-InkReader-Console":self.s.console_token,"X-InkReader-Session":"b"*32,"Content-Type":"application/json"})
+                r=c.getresponse();return r.status,r.read()
+            finally:c.close()
+        text="今天阳光很好。"
+        status,headers,phone=self.call("/v1/speak",dict(text=text,model="breeze",rate=1,pitch=1))
+        self.assertEqual(status,200);self.assertEqual(headers["X-InkReader-Voice-Source"],"pc_breeze")
+        status,body=studio("create",dict(text=text,engine="breeze",voice="breeze",rate=1,pitch=1,format="wav"))
+        self.assertEqual(status,202);id=json.loads(body)["job"]["id"]
+        self.s.studio.thread.join(4)
+        status,body=studio("status?id="+id);self.assertEqual(json.loads(body)["job"]["status"],"completed")
+        status,web=studio("audio?id="+id+"&format=wav");self.assertEqual((status,web),(200,phone))
+        self.assertEqual(self.engine.last,(text,1.0,1.0));self.assertFalse(hasattr(self.worker,"last"))
+        self.engine.available=False
+        self.assertNotIn("breeze",[x["id"] for x in self.s.studio.capabilities()["engines"]])
+        restored=TextStudio(Path(self.temp.name),self.worker,self.s.palette,lambda:False,self.s.studio.system_synth,ffmpeg=False,basic_providers=self.s.basic_providers)
+        self.assertTrue(restored.detail(id)["job"]["audioAvailable"]);restored.close()
+        self.assertEqual(studio("create",dict(text=text,engine="breeze",voice="breeze",rate=1,pitch=1))[0],503)
 
     def test_failed_breeze_not_reported_as_a_different_real_voice(self):
         self.engine.error = "breeze_busy"
