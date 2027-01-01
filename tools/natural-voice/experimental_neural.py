@@ -8,6 +8,7 @@ import io, os, math, subprocess, time, sys, threading, wave, shutil, array, stat
 from voice_profiles import ROWS,DEFAULTS,profile_rows,load_previews
 import local_reference_adapter as local_refs
 from runtime_config import neural_root
+from gpu_coordinator import GPU_START_LOCK, BREEZE_RESERVED
 
 BASE = neural_root()
 VOICES = {
@@ -342,7 +343,12 @@ class NeuralPalette:
             self.failed[key]=time.monotonic()+12
             while len(self.failed)>64:self.failed.pop(next(iter(self.failed)))
 
+    def gpu_worker_busy(self):
+        with self.cv:
+            return (self._active is not None and self._active[1].poll() is None) or self._unconfirmed is not None
+
     def _gpu_idle(self):
+        if BREEZE_RESERVED.is_set():return False
         exe=shutil.which('nvidia-smi')
         if not exe:return False
         def ask(*args):
@@ -503,15 +509,16 @@ class NeuralPalette:
                             # Second read after the lease is held and before Popen.
                             if self.stopped.wait(.35) or memory_available()<6400:
                                 guard_failed=True;guard_reason="service_closing" if self.stopped.is_set() else "ram_low_start";raise OSError('RAM startup guard')
-                            if not self._gpu_idle():
-                                guard_failed=True;guard_reason="gpu_busy";raise OSError('GPU startup guard')
-                            args=[str(exe),'-B','-u',str(worker),'--plan',str(path),'--deadline',str(deadline)]
-                            if engine=='qwen':args+=['--device','cuda','--batch',str(batch)]
-                            env=dict(os.environ,HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',HF_HUB_DISABLE_TELEMETRY='1',PYTHONIOENCODING='utf8',PYTHONDONTWRITEBYTECODE='1')
-                            proc=subprocess.Popen(args,cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                                                    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-                            with self.cv:self._active=(engine,proc);self.metrics[engine]['launches']+=1
-                            return proc
+                            with GPU_START_LOCK:
+                                if not self._gpu_idle():
+                                    guard_failed=True;guard_reason="gpu_busy";raise OSError('GPU startup guard')
+                                args=[str(exe),'-B','-u',str(worker),'--plan',str(path),'--deadline',str(deadline)]
+                                if engine=='qwen':args+=['--device','cuda','--batch',str(batch)]
+                                env=dict(os.environ,HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',HF_HUB_DISABLE_TELEMETRY='1',PYTHONIOENCODING='utf8',PYTHONDONTWRITEBYTECODE='1')
+                                proc=subprocess.Popen(args,cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                                                        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                                with self.cv:self._active=(engine,proc);self.metrics[engine]['launches']+=1
+                                return proc
                         # The established supervisor only stops the concrete owned
                         # child and preserves the lease if exit is unconfirmed.
                         def cancelled():

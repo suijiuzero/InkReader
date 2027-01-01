@@ -33,7 +33,8 @@ import com.inkreader.ui.theme.LocalInkPalette
 fun VoiceModelDialog(
     selected: ComputerVoiceModel,
     onDismiss: () -> Unit,
-    onSave: (ComputerVoiceModel) -> Unit
+    onSave: (ComputerVoiceModel) -> Unit,
+    models: List<ComputerVoiceModel> = ComputerVoiceModel.entries
 ) {
     val p = LocalInkPalette.current
     var draft by remember(selected) { mutableStateOf(selected) }
@@ -61,7 +62,7 @@ fun VoiceModelDialog(
                 Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ComputerVoiceModel.entries.forEach { model ->
+                (models.filter { it.usesComputer } + ComputerVoiceModel.PHONE).distinctBy { it.wireName }.forEach { model ->
                     val isSelected = model == draft
                     val shape = RoundedCornerShape(16.dp)
                     Row(
@@ -88,13 +89,7 @@ fun VoiceModelDialog(
                                     color = p.accent, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(p.accentSoft)
                                         .padding(horizontal = 6.dp, vertical = 3.dp))
                             }
-                            Text(when (model) {
-                                ComputerVoiceModel.PHONE -> "手机本机语音 · 无需连接电脑"
-                                ComputerVoiceModel.AUTO -> "随文字语言切换声音"
-                                ComputerVoiceModel.XIAOXIAO -> "温柔女声 · 中文 / 英语"
-                                ComputerVoiceModel.XIAOXIAO_CLOUD -> "Azure 云端神经女声 · 中文 / 英语"
-                                ComputerVoiceModel.NANAMI -> "自然女声 · 日语"
-                            }, style = InkType.Caption, color = p.textSecondary)
+                            Text(model.subtitle, style = InkType.Caption, color = p.textSecondary)
                         }
                         RadioButton(selected = isSelected, onClick = null, modifier = Modifier.size(22.dp))
                     }
@@ -103,13 +98,7 @@ fun VoiceModelDialog(
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.background).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("使用提示", style = InkType.Caption.copy(fontWeight = FontWeight.SemiBold), color = p.textPrimary)
-                    Text(when (draft) {
-                        ComputerVoiceModel.PHONE -> "强制使用手机系统 TTS。电脑配对及多人声配置会保留，切回电脑模式即可恢复。"
-                        ComputerVoiceModel.AUTO -> "自动识别章节语言。中文、英文使用晓晓，日语优先使用七海。"
-                        ComputerVoiceModel.XIAOXIAO -> "固定使用晓晓，适合中文和英文。日文读音可能不完整，建议改用七海或自动。"
-                        ComputerVoiceModel.XIAOXIAO_CLOUD -> "使用电脑端配置的官方 Azure Speech API 朗读，需电脑保持联网；未在电脑网页配置密钥时不可用。"
-                        ComputerVoiceModel.NANAMI -> "固定使用七海，适合日语。中文、英文可能不自然，请先在电脑上安装七海音色。"
-                    }, style = InkType.Caption.copy(lineHeight = 19.sp), color = p.textSecondary)
+                    Text(draft.description, style = InkType.Caption.copy(lineHeight = 19.sp), color = p.textSecondary)
                 }
                 Text("选择会保存，试听立即使用。正在听书时，请停止后重新开始，让新模型生效。",
                     style = InkType.Caption.copy(lineHeight = 18.sp), color = p.textSecondary,

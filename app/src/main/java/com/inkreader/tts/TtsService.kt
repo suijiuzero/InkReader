@@ -106,7 +106,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
     }
     private fun snapshotVoicePreferences() {
         computerModel = computerClient.model
-        computerThreeEnabled = computerModel.usesComputer && computerClient.threeVoice
+        computerThreeEnabled = computerModel.supportsThreeVoice && computerClient.threeVoice
         computerThreeChoice = computerClient.threeChoice
     }
     private var computerJob: Job? = null
@@ -379,6 +379,10 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
             if (!isActive || generation != requestGeneration || !started) return@launch
             if (!continuation) nextComputerProbeAt = SystemClock.elapsedRealtime() + 12_000
             computer = connected
+            if (connected != null) {
+                computerModel = BasicVoiceCatalog.resolve(connected, computerModel)
+                computerThreeEnabled = computerModel.supportsThreeVoice && computerThreeChoice.needsPreparation
+            }
             pendingComputer = null
             actualSpeechOffset = -1
             lastComputerFailure = null
@@ -460,7 +464,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
 
     /** One playing sentence and one bounded prefetch. Every callback belongs to one generation. */
     private fun dialogueContext(range: IntRange, voice: ComputerVoice): Pair<String, String>? =
-        DialogueWindow.around(text, range, computerThreeEnabled, computerThreeChoice.supportedBy(voice))
+        DialogueWindow.around(text, range, computerThreeEnabled && BasicVoiceCatalog.resolve(voice, computerModel).supportsThreeVoice, computerThreeChoice.supportedBy(voice))
 
     private fun speakComputer() {
         val voice = computer ?: return
@@ -642,7 +646,7 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
      */
     private fun scheduleThreePreparation(index: Int, voice: ComputerVoice, rate: Float, pitch: Float) {
         val choice = computerThreeChoice
-        if (!wantPlaying || !computerModel.usesComputer || !computerThreeEnabled || !choice.supportedBy(voice)) return
+        if (!wantPlaying || !BasicVoiceCatalog.resolve(voice, computerModel).supportsThreeVoice || !computerThreeEnabled || !choice.supportedBy(voice)) return
         if (preparationJob?.isActive == true || SystemClock.elapsedRealtime() < nextPreparationAt) return
         val live = sentences.getOrNull(index) ?: return
         val plan = preparationPlan ?: ThreePreparationPlan.start(chapterPos, live.first, text.length, chapters.size)
@@ -721,10 +725,12 @@ class TtsService : Service(), TextToSpeech.OnInitListener {
         val connected = pendingComputer ?: return
         pendingComputer = null
         computer = connected
+        computerModel = BasicVoiceCatalog.resolve(connected, computerModel)
+        computerThreeEnabled = computerModel.supportsThreeVoice && computerThreeChoice.needsPreparation
         nextAudio?.second?.cancel(); nextAudio = null
         preparationJob?.cancel(); preparationJob = null
         nextPreparationAt = 0L
-        TtsBus.update { it.copy(computerVoice = true, threeVoiceStatus = if (computerThreeEnabled)
+        TtsBus.update { it.copy(computerVoice = true, computerModel = computerModel.title, threeVoiceStatus = if (computerThreeEnabled)
             "电脑语音可用 · 继续预热" else "") }
     }
 

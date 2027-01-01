@@ -19,10 +19,12 @@ from console_lifecycle import ConsoleLifecycle,SESSION_ID
 from text_studio import TextStudio,StudioError,StudioRetry
 from voice_profiles import ROWS,normalize_choices
 from local_reference_adapter import candidate_gender
+from breeze_basic import BreezeSupervisor, BreezeFailure
+from basic_voice_catalog import LEGACY, default_providers, catalog as basic_catalog
 VOICE_PROFILE_VERSION=3
 NETWORK_DISCOVERY_VERSION=2
 PLAYBACK_REPORT_VERSION=1
-PC_SOURCES={"pc_xiaoxiao","pc_xiaoxiao_cloud","pc_nanami","pc_system_ja","pc_system_male","pc_system_female","pc_system","pc_system_multivoice","pc_neural"}
+PC_SOURCES={"pc_xiaoxiao","pc_xiaoxiao_cloud","pc_nanami","pc_system_ja","pc_system_male","pc_system_female","pc_system","pc_system_multivoice","pc_neural","pc_breeze","pc_basic"}
 SAPI_CODES={"sapi_busy","sapi_select_failed","sapi_output_failed","sapi_speak_failed","sapi_read_failed","sapi_worker_timeout","sapi_worker_protocol","invalid_audio","request_invalid","sapi_unavailable"}
 
 class VoiceSynthesisFailure(RuntimeError):
@@ -40,7 +42,8 @@ DISCOVERY_PORT = 37261
 MARKER = "INKREADER_VOICE_V1"
 MAX_TEXT = 1200
 LANGUAGES = ("auto", "zh-CN", "en-US", "ja-JP")
-MODELS = ("auto", "xiaoxiao", "nanami", "xiaoxiao_cloud")
+MODELS = tuple(LEGACY)
+BASIC_VOICE_CATALOG_VERSION = 1
 AZURE_REGION_RE = re.compile(r"^[a-z0-9-]{2,32}$")
 AZURE_STYLES = ("", "chat", "affectionate", "calm", "gentle", "poetry-reading", "narration-relaxed")
 KANA = re.compile(r"[\u3041-\u3096\u309d\u309e\u30a1-\u30fa\u30fd\u30fe\uff66-\uff9d]")
@@ -332,7 +335,7 @@ class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 32
 
-    def __init__(self, address, config, worker, cloud=None, palette=None, studio_root=None):
+    def __init__(self, address, config, worker, cloud=None, palette=None, studio_root=None, breeze=None, basic_providers=None):
         self.config = config
         self.worker = worker
         self.cloud = cloud or AzureCloudSynthesizer()
@@ -346,7 +349,7 @@ class BridgeServer(ThreadingHTTPServer):
         self.pending_by_peer = {}
         self.telemetry_lock=threading.Lock()
         self.booted=time.monotonic()
-        self.telemetry=dict(active=0,neural=0,system=0,fallback=0,failed=0,lastMode=None,lastStatus=None,lastMs=None,lastSource=None,lastFailure=None,failureReasons={})
+        self.telemetry=dict(active=0,neural=0,system=0,fallback=0,failed=0,lastMode=None,lastStatus=None,lastMs=None,lastSource=None,lastBasicModel=None,lastFailure=None,failureReasons={})
         super().__init__(address, Handler)
         self.palette=palette
         if self.palette is None:
@@ -354,10 +357,19 @@ class BridgeServer(ThreadingHTTPServer):
                 from experimental_neural import NeuralPalette
                 self.palette=NeuralPalette()
             except (ImportError,ValueError,RuntimeError,OSError):self.palette=None
+        self.breeze=breeze if breeze is not None else BreezeSupervisor(palette_busy=getattr(self.palette,"gpu_worker_busy",None))
+        providers=default_providers(self.breeze)+list(basic_providers or ())
+        self.basic_providers={provider.id:provider for provider in providers}
+        if len(self.basic_providers)!=len(providers) or len(providers)>32:raise ValueError("invalid basic model registry")
         self.network_lock=threading.Lock();self.network_stats=dict(udpReplies=0,udpErrors=0,tcpProofs=0,tcpRejected=0)
         self.lifecycle=ConsoleLifecycle(self.shutdown);self.lifecycle.start()
         self.studio=TextStudio(studio_root if studio_root is not None else ROOT/".runtime"/"text-studio",
             self.worker,self.palette,self.reader_busy,self.studio_system)
+
+    def model_directory(self):
+        available=list(getattr(self.worker,"models",["auto"]))
+        if azure_credentials(self.config):available.append("xiaoxiao_cloud")
+        return basic_catalog(available, self.basic_providers)
 
     def reader_busy(self):
         with self.telemetry_lock:return self.telemetry["active"]>0
@@ -407,13 +419,18 @@ class BridgeServer(ThreadingHTTPServer):
         except (AttributeError,RuntimeError):system=dict(status="unknown",available=None,queued=0,completed=0,failed=0,lastMs=None)
         return dict(online=True,uptimeSeconds=int(time.monotonic()-self.booted),playback=telemetry,
                     system=system,engines=stats.get("engines",{}),cache=stats.get("cache",{}),
-                    queueLimit=stats.get("queueLimit",24),network=network,cloudConfigured=bool(azure_credentials(self.config)),console=self.lifecycle.snapshot())
+                    queueLimit=stats.get("queueLimit",24),network=network,breeze=self.breeze.snapshot(),basicVoiceModels=self.model_directory(),cloudConfigured=bool(azure_credentials(self.config)),console=self.lifecycle.snapshot())
 
     def server_close(self):
         try:
             if getattr(self,"lifecycle",None):self.lifecycle.close()
             if getattr(self,"studio",None):self.studio.close()
-            if getattr(self,"palette",None):self.palette.close()
+            try:
+                for provider in self.basic_providers.values():
+                    try:provider.engine.close()
+                    except (OSError,RuntimeError):pass
+            finally:
+                if getattr(self,"palette",None):self.palette.close()
         finally:super().server_close()
 
     def process_request(self, request, address):
@@ -521,6 +538,8 @@ class Handler(BaseHTTPRequestHandler):
         models = list(getattr(self.server.worker, "models", ["auto"]))
         if azure_credentials(self.server.config) and "xiaoxiao_cloud" not in models:
             models.append("xiaoxiao_cloud")
+        for provider in self.server.basic_providers.values():
+            if provider.available and provider.id not in models:models.append(provider.id)
         return models
 
     def studio_authorized(self):
@@ -624,7 +643,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/v1/health" and self.authorized():
             self.reply(200, {"service": MARKER, "id": self.server.config["id"], "voice": "电脑语音",
                              "languages": getattr(self.server.worker, "languages", ["zh-CN", "en-US"]),
-                             "models": self.available_models(), "three_voice": bool(getattr(self.server.worker, "three_voice", False)),
+                             "models": self.available_models(), "basicVoiceCatalogVersion": BASIC_VOICE_CATALOG_VERSION,
+                             "basicVoiceModels": self.server.model_directory(), "three_voice": bool(getattr(self.server.worker, "three_voice", False)),
                              "threeVoiceStatus": True,"networkDiscoveryVersion":NETWORK_DISCOVERY_VERSION,"playbackReportVersion":PLAYBACK_REPORT_VERSION,"textStudioVersion":1,"voiceProfileVersion":VOICE_PROFILE_VERSION,"dialogueRulesVersion":DIALOGUE_RULES_VERSION,"voiceProfilesReady":bool(getattr(self.server.palette,"profiles_ready",True)),"threeVoiceProfiles":getattr(self.server.palette,"profiles",{}),"consoleLifecycle":True,"consoleManaged":self.server.lifecycle.snapshot()["managed"],
                              "threeVoiceNarrators": list(getattr(self.server.palette, "narrators", ("system",))),
                              "threeVoiceCasts": list(getattr(self.server.palette, "casts", ("system",)))})
@@ -803,7 +823,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             if language not in LANGUAGES:
                 raise ValueError()
-            if model not in MODELS:
+            if not isinstance(model,str) or (model not in MODELS and model not in self.server.basic_providers):
                 raise ValueError()
             rate, pitch = float(body.get("rate", 1)), float(body.get("pitch", 1))
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
@@ -824,8 +844,18 @@ class Handler(BaseHTTPRequestHandler):
         except (RuntimeError,ValueError,OSError):pass
         try:
             lang = speech_language(text, language)
+            provider=self.server.basic_providers.get(model)
+            if speaking:
+                for other in self.server.basic_providers.values():
+                    if other.id!=model:other.engine.release_idle()
             def normal(piece):
                 nonlocal actual_source
+                if provider is not None:
+                    if not provider.available:raise VoiceSynthesisFailure("basic_unavailable")
+                    try:audio=provider.engine.synthesize(piece,rate,pitch)
+                    except BreezeFailure as e:raise VoiceSynthesisFailure(e.code) from e
+                    except (OSError,RuntimeError,ValueError) as e:raise VoiceSynthesisFailure("basic_unavailable") from e
+                    actual_source=provider.source;return audio
                 if model == "xiaoxiao_cloud":
                     creds = azure_credentials(self.server.config)
                     if not creds:
@@ -838,7 +868,7 @@ class Handler(BaseHTTPRequestHandler):
                 actual_source=source_fn() if source_fn else "pc_system"
                 if actual_source not in PC_SOURCES:actual_source="pc_system"
                 return audio
-            possible=(three and lang=="zh-CN" and model!="nanami" and getattr(self.server.worker,"three_voice",False)
+            possible=(three and lang=="zh-CN" and model!="nanami" and (provider is None or provider.supports_three) and getattr(self.server.worker,"three_voice",False)
                       and narrator_preset in getattr(self.server.palette,"narrators",("system",))
                       and cast_preset in getattr(self.server.palette,"casts",("system",)))
             if self.path=="/v1/prepare-three":
@@ -853,10 +883,12 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 audio = normal(text)
                 if three and (narrator_preset,cast_preset)!=("system","system"):
-                    report.update(mode="fallback",status="unavailable")
+                    report.update(mode="fallback",status="ineligible" if provider is not None and not provider.supports_three else "unavailable")
             actual_source="pc_neural" if report["mode"]=="neural" else (report.get("source") or actual_source)
             if actual_source not in PC_SOURCES:actual_source="pc_system"
-            self.reply(200,audio,"audio/wav",headers={"X-InkReader-Voice-Mode":report["mode"],"X-InkReader-Voice-Status":report["status"],"X-InkReader-Voice-Source":actual_source});succeeded=True
+            headers={"X-InkReader-Voice-Mode":report["mode"],"X-InkReader-Voice-Status":report["status"],"X-InkReader-Voice-Source":actual_source}
+            if provider is not None and actual_source==provider.source:headers["X-InkReader-Voice-Model"]=provider.id
+            self.reply(200,audio,"audio/wav",headers=headers);succeeded=True
         except VoiceSynthesisFailure as e:
             failure=e.code;self.reply(503,{"error":"电脑语音暂不可用","code":failure})
         except Exception:
@@ -868,7 +900,9 @@ class Handler(BaseHTTPRequestHandler):
                     stats["active"]-=1
                     stats[report["mode"] if succeeded else "failed"]+=1
                     stats["lastMode"]=report["mode"] if succeeded else "failed"
-                    if succeeded:stats["lastSource"]=actual_source
+                    if succeeded:
+                        stats["lastSource"]=actual_source
+                        stats["lastBasicModel"]=model if actual_source in ("pc_basic","pc_breeze") else None
                     else:
                         stats["lastFailure"]=failure
                         reasons=stats["failureReasons"];reasons[failure]=reasons.get(failure,0)+1

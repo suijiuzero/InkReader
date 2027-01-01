@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.inkreader.R
 import com.inkreader.tts.ComputerVoiceClient
 import com.inkreader.tts.ComputerVoiceModel
+import com.inkreader.tts.BasicVoiceCatalog
 import com.inkreader.tts.ComputerVoice
 import com.inkreader.tts.ThreeVoiceChoice
 import com.inkreader.tts.ThreeEngine
@@ -69,6 +70,7 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(client.model) }
+    var showModels by remember { mutableStateOf(false) }
     var choice by remember { mutableStateOf(client.threeChoice) }
     val threeVoice = choice.needsPreparation
     var capabilities by remember { mutableStateOf<ComputerVoice?>(null) }
@@ -91,9 +93,9 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     }
     // Reopening a details pane, a retry, or a live playback reconnect obtains a fresh authenticated health response.
     // Old health capability is only retained during the probe, never treated as the outcome of a failed refresh.
-    LaunchedEffect(paired, enabled, model, timbreDetails, directoryRequest, playback.computerVoice) {
+    LaunchedEffect(paired, enabled, model, timbreDetails, directoryRequest, playback.computerVoice, showModels) {
         val generation = ++capabilityGeneration
-        if (!paired || !enabled || !model.usesComputer) {
+        if (!paired || !enabled || (!model.usesComputer && !showModels)) {
             capabilities = null
             checkingCapability = false
         } else {
@@ -119,7 +121,8 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                         if (generation != capabilityGeneration) break
                         checkingCapability = true
                     } else {
-                        if (!shouldPollVoiceDirectory(engine, latest)) break
+                        checkingCapability = false
+                        if (!shouldPollVoiceDirectory(engine, latest) && !showModels) break
                         delay(2_000L)
                     }
                 }
@@ -128,7 +131,6 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
             }
         }
     }
-    var showModels by remember { mutableStateOf(false) }
     var previewJob by remember { mutableStateOf<Job?>(null) }
     var previewTts by remember { mutableStateOf<TextToSpeech?>(null) }
     var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -201,14 +203,16 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                 return@launch
             }
             val voiceChoice = choice
-            val useThree = threeVoice
+            val useThree = threeVoice && chosen.supportsThreeVoice
             val japanese = chosen == ComputerVoiceModel.NANAMI || (chosen == ComputerVoiceModel.AUTO && previewLanguage == "ja-JP")
             var name = "电脑语音"
             try {
                 val bytes = withContext(Dispatchers.IO) {
                     val voice = client.connect() ?: error("电脑未连接，请开启电脑语音服务并检查同一 Wi-Fi")
-                    val sample = if (useThree && !japanese) "清晨，门开了。她轻声说：“早啊。”他答道：“早。”" else if (japanese) "こんにちは。墨阅につながりました。日本語の本を読みましょう。" else "你好，我是晓晓。墨阅已经连接到电脑，现在可以用我的声音为你读书了。"
-                    val allowThree = useThree && !japanese && voiceChoice.supportedBy(voice)
+                    val sample = if (useThree && !japanese) "清晨，门开了。她轻声说：“早啊。”他答道：“早。”" else if (japanese) "こんにちは。墨阅につながりました。日本語の本を読みましょう。" else "你好，墨阅已经连接到电脑。接下来，我会用本地语音陪你读书。"
+                    val liveModel = BasicVoiceCatalog.resolve(voice, chosen)
+                    check(liveModel.available && liveModel.previewAvailable) { "电脑尚未提供所选模型的试听" }
+                    val allowThree = useThree && liveModel.supportsThreeVoice && !japanese && voiceChoice.supportedBy(voice)
                     if (useThree && !japanese) name = when {
                         !allowThree -> "单声（当前方案不可用）"
                         voiceChoice.needsPreparation -> "三声方案（未预热时可能单声）"
@@ -224,7 +228,7 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                     }
                     val audio = client.synthesizeAudio(voice, sample, 1f, 1f,
                         if (japanese) "ja-JP" else "zh-CN", chosen, if (allowThree) "" to "" else null, voiceChoice)
-                    name = when (audio.mode) {
+                    name = if (audio.basicModelTitle != null) "电脑 · ${audio.basicModelTitle}" else when (audio.mode) {
                         "neural" -> "已选多人声"
                         "fallback" -> "电脑单声回退（多人声尚未就绪）"
                         "system" -> if (allowThree) "电脑单声（多人声尚未就绪）" else "电脑基础朗读"
@@ -275,7 +279,8 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                 capabilities = voice
                 message = when {
                     voice == null -> if (enabled) "没找到电脑，请检查同一 Wi-Fi 和语音服务。" else "请先打开电脑语音。"
-                    threeVoice && !choice.supportedBy(voice) -> "已连接；电脑尚不支持所选模型。"
+                    model.usesComputer && !BasicVoiceCatalog.resolve(voice, model).available -> "已连接；电脑尚未配置所选基础模型。"
+                    threeVoice && model.supportsThreeVoice && !choice.supportedBy(voice) -> "已连接；电脑尚不支持所选模型。"
                     else -> "连接正常"
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -285,6 +290,8 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     }
     val voice = capabilities
     val supported = voice?.let(choice::supportedBy) == true
+    val basicRows = BasicVoiceCatalog.rows(voice, client.cachedBasicModels, model)
+    val selectedModel = basicRows.firstOrNull { it.wireName == model.wireName } ?: model
     val connectionLabel = when {
         !paired -> "尚未配对"
         !enabled -> "已关闭自动连接"
@@ -330,11 +337,12 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text("多人声朗读", style = InkType.Body, color = palette.textPrimary)
-            ThreeVoiceModelOptions(choice, if (checkingCapability) null else capabilities, !busy && model.usesComputer, ::selectChoice) { engine, narrator ->
+            ThreeVoiceModelOptions(choice, if (checkingCapability) null else capabilities, !busy && selectedModel.supportsThreeVoice, ::selectChoice) { engine, narrator ->
                 timbreDetails = engine to narrator
             }
             val status = when {
                 !model.usesComputer -> "当前使用手机系统 TTS，电脑多人声暂不参与朗读；切回电脑模式即可恢复原设置。"
+                !selectedModel.supportsThreeVoice -> "${selectedModel.title} 使用基础单声，暂不与多人声并行；原设置已保留，切回支持多人声的模型即可恢复。"
                 !threeVoice -> "未启用多人声 · 使用基础朗读"
                 !paired || !enabled || voice == null -> "选择已保存 · 电脑连接后自动准备"
                 !supported -> "所选模型暂不可用 · 使用基础朗读"
@@ -357,14 +365,21 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
         }
 
         VoiceSettingsRule()
-        VoiceSettingsRow(R.drawable.ic_listen_voice, "基础朗读模型", model.title,
+        VoiceSettingsRow(R.drawable.ic_listen_voice, "基础朗读模型", selectedModel.title,
             expanded = showModels, enabled = !busy) { showModels = !showModels }
         if (showModels) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.background)
                 .padding(horizontal = 4.dp, vertical = 2.dp)) {
-                ComputerVoiceModel.entries.forEach { value ->
+                Text(when {
+                    checkingCapability -> "正在同步电脑基础模型目录…"
+                    voice == null && client.cachedBasicModels.isNotEmpty() -> "电脑未连接 · 显示上次同步的目录"
+                    voice == null -> "手机系统 TTS 始终可用 · 连接电脑可加载模型目录"
+                    voice.basicCatalogVersion == 0 -> "旧版电脑服务 · 使用兼容目录"
+                    else -> "电脑模型目录已同步"
+                }, style = InkType.Caption, color = palette.textSecondary, modifier = Modifier.padding(10.dp))
+                basicRows.forEach { value ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(8.dp)).selectable(model == value, enabled = !busy, role = Role.RadioButton,
+                        .clip(RoundedCornerShape(8.dp)).selectable(model == value, enabled = !busy && (value.available || voice == null), role = Role.RadioButton,
                             onClick = {
                                 model = value; client.model = value; showModels = false; refreshPlayback()
                                 message = ""
@@ -374,13 +389,7 @@ fun ComputerVoiceSettings(previewLanguage: String = "zh-CN") {
                             colors = RadioButtonDefaults.colors(selectedColor = palette.accent, unselectedColor = palette.textSecondary))
                         Column(Modifier.weight(1f)) {
                             Text(value.title, style = InkType.Body, color = palette.textPrimary)
-                            Text(when (value) {
-                                ComputerVoiceModel.PHONE -> "手机本机朗读 · 不使用电脑"
-                                ComputerVoiceModel.AUTO -> "随正文语言切换"
-                                ComputerVoiceModel.XIAOXIAO -> "中文／英语 · 电脑本地"
-                                ComputerVoiceModel.XIAOXIAO_CLOUD -> "中文／英语 · 需电脑配置 Azure"
-                                ComputerVoiceModel.NANAMI -> "日语 · 电脑本地"
-                            }, style = InkType.Caption, color = palette.textSecondary)
+                            Text(value.subtitle + if (voice != null && !value.available) " · 暂不可用" else "", style = InkType.Caption, color = palette.textSecondary)
                         }
                     }
                 }
